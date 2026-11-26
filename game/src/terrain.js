@@ -2,16 +2,16 @@ const GRID = 180;
 const STEP = 80;
 
 const TERRAIN_PALETTE = [
-  { elevation: -4, color: [36, 91, 66] },     // deep river
-  { elevation: 0, color: [42, 108, 72] },     // lowlands
-  { elevation: 8, color: [58, 135, 80] },     // grasslands
-  { elevation: 16, color: [73, 123, 73] },    // meadow
-  { elevation: 24, color: [98, 105, 65] },    // hills base
-  { elevation: 32, color: [118, 84, 65] },    // brown hills
-  { elevation: 40, color: [150, 130, 105] },  // rocky slopes
-  { elevation: 48, color: [185, 175, 160] },  // high ridges
-  { elevation: 56, color: [220, 225, 215] },  // snow line
-  { elevation: 64, color: [241, 245, 240] },  // peak snow
+  { elevation: -4, color: [36, 91, 66] },
+  { elevation: 0, color: [42, 108, 72] },
+  { elevation: 8, color: [58, 135, 80] },
+  { elevation: 16, color: [73, 123, 73] },
+  { elevation: 24, color: [98, 105, 65] },
+  { elevation: 32, color: [118, 84, 65] },
+  { elevation: 40, color: [150, 130, 105] },
+  { elevation: 48, color: [185, 175, 160] },
+  { elevation: 56, color: [220, 225, 215] },
+  { elevation: 64, color: [241, 245, 240] },
 ];
 
 const RUNWAY_THRESHOLD_COLOR = [48, 59, 66];
@@ -88,172 +88,6 @@ export function createTerrain(seed = 1) {
   return { height, sampleHeight: height, color, runway, grid: GRID, step: STEP };
 }
 
-
-function mix(rgbString, target, amount) {
-  const m = rgbString.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-  if (!m) return target;
-  const r = parseInt(m[1], 10), g = parseInt(m[2], 10), b = parseInt(m[3], 10);
-  return [r + (target[0] - r) * amount, g + (target[1] - g) * amount, b + (target[2] - b) * amount];
-}
-
-export function drawTerrain(ctx, terrain, camera, width, height) {
-  const horizon = height * 0.48;
-  const columns = 48;
-  const rows = 22;
-
-  const hazeColor = [211, 226, 205];
-  const horizonHazeStart = 0.3;
-  const horizonHazeEnd = 1.0;
-
-  for (let row = rows; row >= 1; row -= 1) {
-    const z = camera.z + row * 170;
-    const depth = row / rows;
-    const baseY = horizon + depth * height * 0.57;
-    const scale = 1 / (0.45 + depth * 0.8);
-    const lift = 1.55 - depth * 0.5;
-
-    const hazeFactor = Math.max(0, Math.min(1, ((1 - depth) - horizonHazeStart) / (horizonHazeEnd - horizonHazeStart)));
-    const hazeFactorSmooth = hazeFactor * hazeFactor * (3 - 2 * hazeFactor);
-
-    // sample the hill profile across the screen at fine horizontal resolution
-    const samples = 96;
-    const pts = [];
-    const shades = [];
-    for (let i = 0; i <= samples; i += 1) {
-      const px = (i / samples) * width;
-      const worldX = camera.x + ((px - width / 2) / width) * columns * 2 * 170 * scale;
-      const h = terrain.height(worldX, z);
-      pts.push([px, baseY - h * lift, h]);
-      const prevH = i > 0 ? pts[i - 1][2] : h;
-      shades.push(Math.max(0.82, Math.min(1.14, 1 + (prevH - h) * 0.018)));
-    }
-
-    // palette colours at this depth, hazed toward the horizon
-    const topRGB = mix(terrain.color(camera.x, z), hazeColor, hazeFactorSmooth);
-    const lowRGB = mix(terrain.color(camera.x + 400, z), hazeColor, hazeFactorSmooth * 0.85);
-    const band = ctx.createLinearGradient(0, baseY - 55 * lift, 0, baseY + 24);
-    band.addColorStop(0, `rgb(${Math.round(lowRGB[0] * 1.02)}, ${Math.round(lowRGB[1] * 1.02)}, ${Math.round(lowRGB[2] * 1.02)})`);
-    band.addColorStop(1, `rgb(${Math.round(topRGB[0] * 0.86)}, ${Math.round(topRGB[1] * 0.86)}, ${Math.round(topRGB[2] * 0.86)})`);
-
-    // soften profile: moving average over heights
-    for (let pass = 0; pass < 2; pass += 1) {
-      const sm = pts.map((pt, i) => {
-        const a = pts[Math.max(0, i - 3)], b = pts[i], c = pts[Math.min(pts.length - 1, i + 3)];
-        return [pt[0], (a[1] + b[1] * 2 + c[1]) / 4, pt[2]];
-      });
-      for (let i = 0; i < pts.length; i += 1) pts[i][1] = sm[i][1];
-    }
-
-    // smooth silhouette (quadratic through midpoints)
-    ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (let i = 1; i < pts.length - 1; i += 1) {
-      const mx = (pts[i][0] + pts[i + 1][0]) / 2;
-      const my = (pts[i][1] + pts[i + 1][1]) / 2;
-      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
-    }
-    ctx.lineTo(width, pts[pts.length - 1][1]);
-    ctx.lineTo(width, baseY + 40);
-    ctx.lineTo(0, baseY + 40);
-    ctx.closePath();
-    ctx.fillStyle = band;
-    ctx.fill();
-
-  }
-
-  drawRiver(ctx, camera, width, height, horizon);
-  drawAirfield(ctx, terrain, camera, width, height, horizon);
-}
-
-function drawRiver(ctx, camera, width, height, horizon) {
-  ctx.fillStyle = 'rgba(45, 139, 171, .84)';
-  ctx.beginPath();
-  for (let z = camera.z + 300; z <= camera.z + 3000; z += 120) {
-    const depth = Math.min(1, Math.max(0, (z - camera.z) / 2600));
-    const y = horizon + depth * height * 0.5;
-    const center = Math.sin(z * 0.0021) * width * 0.19 * (1 - depth);
-    if (z === camera.z + 300) ctx.moveTo(width / 2 + center - 10, y);
-    else ctx.lineTo(width / 2 + center - 10 - depth * 55, y);
-  }
-  for (let z = camera.z + 3000; z >= camera.z + 300; z -= 120) {
-    const depth = Math.min(1, Math.max(0, (z - camera.z) / 2600));
-    const y = horizon + depth * height * 0.5;
-    const center = Math.sin(z * 0.0021) * width * 0.19 * (1 - depth);
-    ctx.lineTo(width / 2 + center + 18 + depth * 100, y);
-  }
-  ctx.closePath();
-  ctx.fill();
-}
-
-function drawAirfield(ctx, terrain, camera, width, height, horizon) {
-  const relativeZ = terrain.runway.z - camera.z;
-  if (relativeZ < 120 || relativeZ > 3000) return;
-  const depth = Math.min(1, relativeZ / 2600);
-  const centerX = width / 2 + (terrain.runway.x - camera.x) * (0.22 + depth * 0.2);
-  const nearY = horizon + depth * height * 0.5;
-  const farY = nearY - (90 + depth * 520);
-  const nearWidth = 28 + depth * 145;
-  const farWidth = nearWidth * 0.36;
-
-  const runwayBaseColor = [48, 59, 66];
-  const hazeColor = [211, 226, 205];
-  const hazeFactor = Math.max(0, Math.min(1, (depth - 0.3) / 0.7));
-  const hazeFactorSmooth = hazeFactor * hazeFactor * (3 - 2 * hazeFactor);
-
-  const runwayColor = `rgb(${Math.round(runwayBaseColor[0] + (hazeColor[0] - runwayBaseColor[0]) * hazeFactorSmooth)}, ${Math.round(runwayBaseColor[1] + (hazeColor[1] - runwayBaseColor[1]) * hazeFactorSmooth)}, ${Math.round(runwayBaseColor[2] + (hazeColor[2] - runwayBaseColor[2]) * hazeFactorSmooth)})`;
-
-  ctx.fillStyle = runwayColor;
-  ctx.beginPath();
-  ctx.moveTo(centerX - nearWidth, nearY);
-  ctx.lineTo(centerX + nearWidth, nearY);
-  ctx.lineTo(centerX + farWidth, farY);
-  ctx.lineTo(centerX - farWidth, farY);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.strokeStyle = `rgba(${RUNWAY_MARKING_COLOR.join(',')}, ${0.9 - depth * 0.3})`;
-  ctx.lineWidth = Math.max(2, depth * 7);
-  ctx.setLineDash([Math.max(8, depth * 36), Math.max(8, depth * 22)]);
-  ctx.beginPath();
-  ctx.moveTo(centerX, nearY);
-  ctx.lineTo(centerX, farY);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  const thresholdWidth = nearWidth * 0.95;
-  const thresholdHeight = Math.max(3, depth * 8);
-  ctx.fillStyle = `rgba(${RUNWAY_MARKING_COLOR.join(',')}, ${0.85 - depth * 0.2})`;
-  ctx.beginPath();
-  ctx.moveTo(centerX - thresholdWidth, nearY);
-  ctx.lineTo(centerX + thresholdWidth, nearY);
-  ctx.lineTo(centerX + thresholdWidth, nearY - thresholdHeight);
-  ctx.lineTo(centerX - thresholdWidth, nearY - thresholdHeight);
-  ctx.closePath();
-  ctx.fill();
-
-  const farThresholdWidth = farWidth * 0.95;
-  ctx.fillStyle = `rgba(${RUNWAY_MARKING_COLOR.join(',')}, ${0.7 - depth * 0.2})`;
-  ctx.beginPath();
-  ctx.moveTo(centerX - farThresholdWidth, farY);
-  ctx.lineTo(centerX + farThresholdWidth, farY);
-  ctx.lineTo(centerX + farThresholdWidth, farY + thresholdHeight * 0.6);
-  ctx.lineTo(centerX - farThresholdWidth, farY + thresholdHeight * 0.6);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = `rgba(233, 240, 234, ${0.9 - depth * 0.3})`;
-  ctx.font = `700 ${Math.max(11, depth * 27)}px monospace`;
-  ctx.textAlign = 'center';
-  ctx.fillText('A-07', centerX, nearY - (nearY - farY) * 0.53);
-
-  ctx.fillStyle = `rgba(${RUNWAY_MARKING_COLOR.join(',')}, ${0.9 - depth * 0.2})`;
-  const lightSize = Math.max(2, depth * 5);
-  ctx.fillRect(centerX - nearWidth * 0.82, nearY - 4, lightSize, lightSize);
-  ctx.fillRect(centerX + nearWidth * 0.7 - lightSize, nearY - 4, lightSize, lightSize);
-  ctx.fillRect(centerX - farWidth * 0.82, farY - 2, lightSize * 0.7, lightSize * 0.7);
-  ctx.fillRect(centerX + farWidth * 0.7 - lightSize * 0.7, farY - 2, lightSize * 0.7, lightSize * 0.7);
-}
-
 function isOnRunway(x, z, runway) {
   return Math.abs(x - runway.x) < runway.width * 0.62
     && z > runway.z - 80
@@ -291,4 +125,3 @@ function lerp(start, end, amount) {
 }
 
 export { GRID, STEP };
-

@@ -1,9 +1,3 @@
-const CLOUD_LAYERS = [
-  { count: 8, depth: 0.2, speed: 0.008, baseY: 0.15, sizeRange: [0.7, 1.4], opacity: 0.18 },
-  { count: 12, depth: 0.5, speed: 0.015, baseY: 0.25, sizeRange: [0.5, 1.0], opacity: 0.12 },
-  { count: 16, depth: 0.8, speed: 0.025, baseY: 0.35, sizeRange: [0.3, 0.7], opacity: 0.08 },
-];
-
 const MOUNTAIN_HAZE_STOPS = [
   { elevation: 0, color: [211, 226, 205], opacity: 0.35 },
   { elevation: 0.3, color: [200, 215, 195], opacity: 0.25 },
@@ -13,6 +7,11 @@ const MOUNTAIN_HAZE_STOPS = [
 
 function generateCloudPositions(seed = 1) {
   const positions = [];
+  const CLOUD_LAYERS = [
+    { count: 8, depth: 0.2, speed: 0.008, baseY: 0.15, sizeRange: [0.7, 1.4], opacity: 0.18 },
+    { count: 12, depth: 0.5, speed: 0.015, baseY: 0.25, sizeRange: [0.5, 1.0], opacity: 0.12 },
+    { count: 16, depth: 0.8, speed: 0.025, baseY: 0.35, sizeRange: [0.3, 0.7], opacity: 0.08 },
+  ];
   for (const layer of CLOUD_LAYERS) {
     for (let i = 0; i < layer.count; i++) {
       const hash = (Math.imul(i * 374761393, 1) ^ Math.imul(layer.depth * 668265263, 1) ^ seed) >>> 0;
@@ -38,7 +37,7 @@ function generateCloudPositions(seed = 1) {
 const CLOUD_POSITIONS = generateCloudPositions(1);
 
 export function drawSky(ctx, width, height, time, altitude = 100) {
-  const horizon = height * 0.48;
+  const horizon = height * 0.45;
   const altitudeRatio = clamp(altitude / 480, 0, 1);
   const sky = ctx.createLinearGradient(0, 0, 0, horizon + 60);
   sky.addColorStop(0, mixColor('#0a1d36', '#040e1a', altitudeRatio));
@@ -54,7 +53,7 @@ export function drawSky(ctx, width, height, time, altitude = 100) {
   drawSun(ctx, width, height, altitudeRatio, time);
   drawHorizonHaze(ctx, width, height, horizon, altitudeRatio);
   drawMountainHaze(ctx, width, height, horizon, altitudeRatio, time);
-  drawClouds(ctx, width, height, time, altitudeRatio);
+  drawCloudsLegacy(ctx, width, height, time, altitudeRatio);
 }
 
 function drawSun(ctx, width, height, altitudeRatio, time) {
@@ -130,9 +129,9 @@ function drawMountainHaze(ctx, width, height, horizon, altitudeRatio, time) {
   }
 }
 
-function drawClouds(ctx, width, height, time, altitudeRatio) {
+function drawCloudsLegacy(ctx, width, height, time, altitudeRatio) {
   const cloudVisibility = 1 - altitudeRatio * 0.62;
-  const horizon = height * 0.48;
+  const horizon = height * 0.45;
 
   for (const cloud of CLOUD_POSITIONS) {
     const drift = (time * cloud.speed * width) % (width + 400);
