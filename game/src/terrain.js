@@ -58,12 +58,7 @@ function ditherNoise(x, z, seed, scale = 0.003) {
 }
 
 export function createTerrain(seed = 1) {
-  const runway = { x: 0, z: 1420, width: 150, length: 900, elevation: 3 };
-  const terrainSeed = Math.floor(seed * 1000003) >>> 0;
-
-  function height(x, z) {
-    if (isOnRunway(x, z, runway)) return runway.elevation;
-
+  function naturalHeight(x, z) {
     const lowlands = 8 + valueNoise(x * 0.0013, z * 0.0013, terrainSeed) * 9;
     const hills = valueNoise(x * 0.0031 + 17, z * 0.0031 - 11, terrainSeed + 31) * 24;
     const ridges = ridgeNoise(x * 0.0018 - 23, z * 0.0018 + 9, terrainSeed + 71) * 42;
@@ -72,6 +67,26 @@ export function createTerrain(seed = 1) {
     const riverDepth = Math.max(0, 18 - riverDistance * 0.065);
     const variation = (valueNoise(x * 0.0022, z * 0.0022, terrainSeed + 101) - 0.5) * 5;
     return Math.max(-4, lowlands + hills + ridges - riverDepth + variation);
+  }
+
+  const runway = { x: 0, z: 2500, width: 120, length: 820, elevation: 3 };
+  const terrainSeed = Math.floor(seed * 1000003) >>> 0;
+
+  function height(x, z) {
+    const natural = naturalHeight(x, z);
+    if (isOnRunway(x, z, runway)) {
+      // blend runway plateau smoothly into surrounding terrain (no cliffs)
+      const edge = Math.max(
+        Math.abs(x - runway.x) - runway.width / 2,
+        Math.abs(z - (runway.z + runway.length / 2)) - runway.length / 2
+      );
+      const blend = Math.min(1, Math.max(0, edge / 220));
+      const sB = blend * blend * (3 - 2 * blend);
+      return runway.elevation * (1 - sB) + natural * sB;
+    }
+    return natural;
+
+
   }
 
   function color(x, z) {

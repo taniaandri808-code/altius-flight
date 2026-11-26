@@ -9,24 +9,24 @@ const SUN = { x: -0.52, y: -0.42, z: 0.74 };  // low sun direction (normalized-i
 const HORIZON_RATIO = 0.45;
 const Z_NEAR = 55;
 const Z_FAR = 3600;
-const ROWS = 56;
-const COLS = 30;
+const ROWS = 74;
+const COLS = 44;
 const HEIGHT_SCALE = 1.35;
 
 function landColor(h, jitter) {
-  if (h < -2) return [46, 96, 128];
-  if (h < 4) return [214, 194, 138];
-  if (h < 14) return [96, 152, 74];
-  if (h < 24) return [62, 108, 58];
-  if (h < 34) return [92, 104, 72];
-  if (h < 46) return [140, 128, 106];
-  if (h < 56) return [212, 214, 206];
+  if (h < -2) return [38, 88, 126];
+  if (h < 2) return [214, 192, 132];
+  if (h < 16) return [88, 148, 64];
+  if (h < 26) return [52, 104, 48];
+  if (h < 34) return [96, 112, 62];
+  if (h < 44) return [142, 124, 92];
+  if (h < 54) return [220, 218, 206];
   return [246, 248, 244];
 }
 
-function shadeFace(r, g, b, lit, haze, width3) {
-  const f = 0.62 + 0.55 * lit;
-  const out = [r * f, g * f, b * f];
+function shadeFace(r, g, b, lit, haze) {
+  const f = 0.74 + 0.5 * lit;
+  const out = [r * f + 26 * lit, g * f + 10 * lit, b * f];
   for (let k = 0; k < 3; k++) out[k] += (FOG[k] - out[k]) * haze;
   return `rgb(${Math.round(Math.max(0, Math.min(255, out[0])))},${Math.round(Math.max(0, Math.min(255, out[1])))},${Math.round(Math.max(0, Math.min(255, out[2])))})`;
 }
@@ -123,7 +123,7 @@ function drawGroundMesh(ctx, terrain, cam, project, width, height, horizonY) {
         // per-face normal shading
         const dhx = (b.h - a.h);
         const dhz = (d.h - a.h);
-        const nx = -dhx * HEIGHT_SCALE, nz = -dhz * HEIGHT_SCALE, ny = 1;
+        const nx = -dhx * HEIGHT_SCALE * 2.2, nz = -dhz * HEIGHT_SCALE * 2.2, ny = 1;
         const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
         const lit = Math.max(0, (nx * SUN.x + ny * SUN.y + nz * SUN.z) / nl);
         const haze = Math.pow(Math.min(1, dz / Z_FAR), 1.5);
@@ -134,8 +134,13 @@ function drawGroundMesh(ctx, terrain, cam, project, width, height, horizonY) {
           const wr = 60 + 150 * glint, wg = 110 + 90 * glint, wb = 150 + 60 * glint;
           ctx.fillStyle = shadeFace(wr, wg, wb, 0.9, haze * 0.85);
         } else {
-          const jitter = ((hash32((j * 131 + i * 613) | 0) % 100) / 100 - 0.5) * 10;
-          ctx.fillStyle = shadeFace(base[0] + jitter, base[1] + jitter, base[2] + jitter, lit, haze);
+          const wxMid = (a.wx + c.wx) / 2;
+          const biome = 0.5 + 0.5 * Math.sin(wxMid * 0.0016 + z * 0.0011);
+          const ochre = biome * 0.22;
+          const rr = base[0] * (1 - ochre) + 158 * ochre;
+          const gg = base[1] * (1 - ochre) + 138 * ochre;
+          const bb = base[2] * (1 - ochre) + 76 * ochre;
+          ctx.fillStyle = shadeFace(rr, gg, bb, lit, haze);
         }
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
@@ -154,7 +159,7 @@ function drawGroundMesh(ctx, terrain, cam, project, width, height, horizonY) {
 
   // runway 3D strip on top of the mesh
   const rw = terrain.runway || { x: 0, z: 1420, width: 150, length: 900 };
-  const zA = Math.max(rw.z, cam.z + 24);
+  const zA = Math.max(rw.z, cam.z + 60);
   const zB = rw.z + rw.length;
   if (zB > cam.z + 30) {
     const pa = project(rw.x - rw.width / 2, terrain.height(rw.x, zA) * HEIGHT_SCALE + 1, zA);
@@ -402,9 +407,16 @@ function drawJet(ctx, state, width, height) {
   ctx.moveTo(-8, 24); ctx.lineTo(8, 24); ctx.lineTo(0, 24 + fl);
   ctx.closePath(); ctx.fill();
 
+  // engine nacelles under wings
+  ctx.fillStyle = '#5e7288';
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.ellipse(side * 30, 14, 7, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
   // wings with light gradient
   const wl = ctx.createLinearGradient(-62, 2, -50, 20);
-  wl.addColorStop(0, '#e8eef4'); wl.addColorStop(0.55, '#b9c6d4'); wl.addColorStop(1, '#8ea2b4');
+  wl.addColorStop(0, '#7e95ab'); wl.addColorStop(0.55, '#556d84'); wl.addColorStop(1, '#3c5166');
   ctx.fillStyle = wl;
   ctx.strokeStyle = 'rgba(40,58,80,0.7)';
   ctx.lineWidth = 1.4;
@@ -412,7 +424,7 @@ function drawJet(ctx, state, width, height) {
   ctx.moveTo(-62, 9); ctx.lineTo(-6, 2); ctx.lineTo(-4, 13); ctx.lineTo(-52, 19);
   ctx.closePath(); ctx.fill(); ctx.stroke();
   const wr = ctx.createLinearGradient(62, 2, 50, 20);
-  wr.addColorStop(0, '#9db0c2'); wr.addColorStop(0.5, '#7c92a8'); wr.addColorStop(1, '#5c7288');
+  wr.addColorStop(0, '#667e95'); wr.addColorStop(0.5, '#4c637a'); wr.addColorStop(1, '#394f63');
   ctx.fillStyle = wr;
   ctx.beginPath();
   ctx.moveTo(62, 9); ctx.lineTo(6, 2); ctx.lineTo(4, 13); ctx.lineTo(52, 19);
@@ -423,18 +435,18 @@ function drawJet(ctx, state, width, height) {
   ctx.beginPath(); ctx.arc(61, 10, 2.6, 0, Math.PI * 2); ctx.fill();
 
   // tail
-  ctx.fillStyle = '#dce6ee';
-  ctx.strokeStyle = 'rgba(40,58,80,0.7)';
+  ctx.fillStyle = '#48607a';
+  ctx.strokeStyle = 'rgba(24,36,52,0.8)';
   ctx.beginPath(); ctx.moveTo(-4, -20); ctx.lineTo(-18, 2); ctx.lineTo(-2, 6); ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(4, -20); ctx.lineTo(18, 2); ctx.lineTo(2, 6); ctx.closePath(); ctx.fill(); ctx.stroke();
 
   // fuselage with 3-tone shading
   const body = ctx.createLinearGradient(-15, -8, 15, 12);
-  body.addColorStop(0, '#8ba0b4');
-  body.addColorStop(0.2, '#e6eef6');
-  body.addColorStop(0.45, '#ffffff');
-  body.addColorStop(0.75, '#c6d5e2');
-  body.addColorStop(1, '#7e94a8');
+  body.addColorStop(0, '#647a90');
+  body.addColorStop(0.2, '#a9bccb');
+  body.addColorStop(0.45, '#cfdbe6');
+  body.addColorStop(0.75, '#93a7b8');
+  body.addColorStop(1, '#586e84');
   ctx.fillStyle = body;
   ctx.strokeStyle = 'rgba(40,58,80,0.85)';
   ctx.beginPath();
@@ -443,6 +455,11 @@ function drawJet(ctx, state, width, height) {
   ctx.lineTo(-9, 24);
   ctx.bezierCurveTo(-14, 4, -12, -24, 0, -38);
   ctx.closePath(); ctx.fill(); ctx.stroke();
+  // belly shading
+  ctx.fillStyle = 'rgba(96,116,138,0.5)';
+  ctx.beginPath();
+  ctx.ellipse(0, 16, 8.5, 8, 0, 0, Math.PI);
+  ctx.fill();
 
   // canopy
   const cp = ctx.createLinearGradient(0, -30, 0, -6);
@@ -450,11 +467,11 @@ function drawJet(ctx, state, width, height) {
   cp.addColorStop(1, 'rgba(66,138,170,0.92)');
   ctx.fillStyle = cp;
   ctx.beginPath();
-  ctx.ellipse(0, -18, 4.6, 10, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, -19, 3.6, 8.5, 0, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.6)';
   ctx.beginPath();
-  ctx.ellipse(-1.5, -22, 1.4, 3.2, -0.3, 0, Math.PI * 2);
+  ctx.ellipse(-1.2, -22.5, 1.1, 2.6, -0.3, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = `rgba(255,214,120,${0.35 + throttle * 0.4})`;
