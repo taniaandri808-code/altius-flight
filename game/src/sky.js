@@ -40,13 +40,13 @@ export function drawSky(ctx, width, height, time, altitude = 100) {
   const horizon = height * 0.45;
   const altitudeRatio = clamp(altitude / 480, 0, 1);
   const sky = ctx.createLinearGradient(0, 0, 0, horizon + 60);
-  sky.addColorStop(0, mixColor('#0a1d36', '#040e1a', altitudeRatio));
-  sky.addColorStop(0.15, mixColor('#1a3d5c', '#0d2538', altitudeRatio));
-  sky.addColorStop(0.35, mixColor('#3a6b8c', '#25506a', altitudeRatio));
-  sky.addColorStop(0.55, mixColor('#6b9cbc', '#4a7a94', altitudeRatio));
-  sky.addColorStop(0.7, mixColor('#a8c8d8', '#7a9eb0', altitudeRatio));
-  sky.addColorStop(0.85, mixColor('#e8d4a8', '#b8a888', altitudeRatio));
-  sky.addColorStop(1, mixColor('#f5e8c8', '#d0c8b0', altitudeRatio));
+  sky.addColorStop(0, mixColor('#2b2a5e', '#141638', altitudeRatio));
+  sky.addColorStop(0.18, mixColor('#5a4a8f', '#3a3a6e', altitudeRatio));
+  sky.addColorStop(0.38, mixColor('#a75f8a', '#7a5480', altitudeRatio));
+  sky.addColorStop(0.55, mixColor('#e0795f', '#a8645f', altitudeRatio));
+  sky.addColorStop(0.72, mixColor('#f2a34e', '#d08a5a', altitudeRatio));
+  sky.addColorStop(0.87, mixColor('#f7c96f', '#e0aa6a', altitudeRatio));
+  sky.addColorStop(1, mixColor('#ffe9a8', '#f2d290', altitudeRatio));
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, width, horizon + 60);
 

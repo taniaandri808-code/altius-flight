@@ -91,13 +91,39 @@ function drawPerspectiveGround(ctx, terrain, plane, width, height, time) {
       const c = parseColor(terrain.color(plane.x + 320, zz));
       r += c[0]; g += c[1]; b += c[2]; n++;
     }
-    const green = [104, 148, 88];
+    const green = [92, 146, 74];
     const col0 = [r / n, g / n, b / n].map((c, k) => c * (1 - 0.45) + green[k] * 0.45);
     const col = col0.map((c, k) => Math.round((c + (hazeColor[k] - c) * haze) * shade));
     groundGrad.addColorStop(Math.min(1, t), `rgb(${col.join(',')})`);
   }
   ctx.fillStyle = groundGrad;
   ctx.fillRect(0, horizonY, width, height - horizonY);
+
+  // soft grass variation patches (lit + shaded, sunset-tinted)
+  for (let i = 0; i < 26; i++) {
+    const hx = hash32(i * 73856093 + 41);
+    const hz = hash32(i * 19349663 + 59);
+    const t = (hz % 1000) / 1000;
+    const dz = 90 + Math.pow(zFar / zNear, t) * (zFar / 3400) * 0 + t * 2600;
+    const py = yFor(dz);
+    const px = width / 2 + (((hx % 1000) / 1000 - 0.5) * 2 * (dz + 90) * width * 0.45) / focal;
+    const pw = Math.max(6, (26 + 44 * (1 - t)) * (0.65 + 0.75 * Math.abs(Math.sin(i * 3.3))));
+    const ph = pw * 0.42;
+    const lit = (hx % 2) === 0;
+    const g = ctx.createRadialGradient(px, py, 1, px, py, pw);
+    const a = 0.16 * (1 - t * 0.4);
+    if (lit) {
+      g.addColorStop(0, `rgba(196,182,96,${a})`);
+      g.addColorStop(1, 'rgba(196,182,96,0)');
+    } else {
+      g.addColorStop(0, `rgba(30,54,30,${a * 0.9})`);
+      g.addColorStop(1, 'rgba(30,54,30,0)');
+    }
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(px, py, pw, ph, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // rolling hill shading bands (subtle, moving with plane)
   for (let i = 0; i < 7; i++) {
@@ -182,9 +208,9 @@ function drawPerspectiveGround(ctx, terrain, plane, width, height, time) {
 function drawMountains(ctx, width, height, plane, time) {
   const horizonY = height * HORIZON_RATIO;
   const layers = [
-    { h: 0.13, col: [168, 192, 188], op: 0.5, freq: 3.1, seed: 11, par: 0.04 },
-    { h: 0.09, col: [128, 168, 158], op: 0.62, freq: 4.3, seed: 71, par: 0.08 },
-    { h: 0.055, col: [96, 142, 128], op: 0.75, freq: 5.7, seed: 131, par: 0.15 },
+    { h: 0.13, col: [122, 108, 150], op: 0.55, freq: 3.1, seed: 11, par: 0.04 },
+    { h: 0.09, col: [96, 100, 134], op: 0.68, freq: 4.3, seed: 71, par: 0.08 },
+    { h: 0.055, col: [70, 92, 108], op: 0.8, freq: 5.7, seed: 131, par: 0.15 },
   ];
   for (const L of layers) {
     ctx.beginPath();
@@ -247,9 +273,11 @@ function drawScenery(ctx, terrain, plane, width, height, time) {
     ctx.translate(proj.x, proj.y);
     ctx.scale(proj.scale, proj.scale);
 
-    if (obj.type === 'windmill') drawWindmill(ctx, obj, time);
-    else if (obj.type === 'tree') drawTree(ctx, obj);
-    else if (obj.type === 'building') drawBuilding(ctx, obj);
+    try {
+      if (obj.type === 'windmill') drawWindmill(ctx, obj, time);
+      else if (obj.type === 'tree') drawTree(ctx, obj);
+      else if (obj.type === 'building') drawBuilding(ctx, obj);
+    } catch (e) { /* skip one object, never kill the frame */ }
 
     ctx.restore();
   }
@@ -293,64 +321,52 @@ function drawWindmill(ctx, obj, time) {
 }
 
 function drawTree(ctx, obj) {
-  const h = 25 + obj.variant * 8;
-  const w = 12 + obj.variant * 3;
+  const variant = (typeof obj.variant === 'number' && isFinite(obj.variant)) ? obj.variant : 0;
+  const h = 25 + variant * 8;
+  const w = 12 + variant * 3;
 
-  ctx.fillStyle = '#1a1a1a';
-  ctx.beginPath();
-  ctx.moveTo(-2, 0);
-  ctx.lineTo(2, 0);
-  ctx.lineTo(1, -8);
-  ctx.lineTo(-1, -8);
-  ctx.closePath();
-  ctx.fill();
+  ctx.fillStyle = '#3a2a18';
+  ctx.fillRect(-2, -8, 4, 8);
 
-  const foliageColors = ['#1a3a1a', '#1a4a1a', '#2a5a2a'];
-  ctx.fillStyle = foliageColors[obj.variant % foliageColors.length];
-
-  if (obj.variant === 0) {
+  const v = (obj.variant || 0) % 3;
+  const dark = ['#14380f', '#173f12', '#1b4a16'];
+  const light = ['#2e6b22', '#357a28', '#3f8a30'];
+  const layers = 3;
+  for (let layer = 0; layer < layers; layer++) {
+    const ly = -8 - (h - 8) * (layer / layers);
+    const lw = w * (1 - layer * 0.26);
+    const lh = (h - 8) / layers + 4;
+    ctx.fillStyle = layer === 0 ? light[v] : dark[v];
     ctx.beginPath();
-    ctx.moveTo(0, -h);
-    ctx.lineTo(-w, 0);
-    ctx.lineTo(w, 0);
+    ctx.moveTo(0, ly - lh);
+    ctx.lineTo(-lw, ly);
+    ctx.lineTo(lw, ly);
     ctx.closePath();
-    ctx.fill();
-  } else if (obj.variant === 1) {
-    for (let layer = 0; layer < 3; layer++) {
-      const ly = -h + layer * (h / 3);
-      const lw = w * (1 - layer * 0.2);
-      ctx.beginPath();
-      ctx.moveTo(0, ly - h / 4);
-      ctx.lineTo(-lw, ly);
-      ctx.lineTo(lw, ly);
-      ctx.closePath();
-      ctx.fill();
-    }
-  } else {
-    ctx.beginPath();
-    ctx.ellipse(0, -h * 0.6, w * 1.2, h * 0.7, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.ellipse(0, -h * 0.9, w * 0.8, h * 0.5, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 }
 
 function drawBuilding(ctx, obj) {
-  const h = 30 + obj.variant * 15;
-  const w = 20 + obj.variant * 8;
-
-  ctx.fillStyle = '#252525';
+  const variant = (typeof obj.variant === 'number' && isFinite(obj.variant)) ? obj.variant : 0;
+  const h = 30 + variant * 15;
+  const w = 20 + variant * 8;
+  const wall = ctx.createLinearGradient(-w / 2, 0, w / 2, 0);
+  wall.addColorStop(0, '#e8d9c0');
+  wall.addColorStop(1, '#b8a389');
+  ctx.fillStyle = wall;
   ctx.fillRect(-w / 2, -h, w, h);
-
-  ctx.fillStyle = '#1a1a1a';
-  ctx.fillRect(-w / 2 + 2, -h + 4, 4, h - 8);
-  ctx.fillRect(w / 2 - 6, -h + 4, 4, h - 8);
-
-  ctx.fillStyle = '#0d0d0d';
-  for (let wy = -h + 6; wy < -4; wy += 12) {
-    ctx.fillRect(-w / 2 + 8, wy, 6, 4);
-    ctx.fillRect(w / 2 - 14, wy, 6, 4);
+  ctx.fillStyle = '#8a5a3c';
+  ctx.beginPath();
+  ctx.moveTo(-w / 2 - 2, -h);
+  ctx.lineTo(w / 2 + 2, -h);
+  ctx.lineTo(w / 2 - 2, -h - 7);
+  ctx.lineTo(-w / 2 + 2, -h - 7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = 'rgba(70,50,30,0.55)';
+  for (let wy = -h + 7; wy < -8; wy += 11) {
+    ctx.fillRect(-w / 2 + 6, wy, 5, 4);
+    ctx.fillRect(w / 2 - 11, wy, 5, 4);
   }
 }
 
@@ -411,15 +427,26 @@ function drawRings(ctx, state, width, height) {
 
     const radius = ring.radius * proj.scale * 0.5;
 
-    ctx.strokeStyle = '#f6d66a';
-    ctx.lineWidth = Math.max(2, 6 * proj.scale);
-    ctx.shadowColor = '#ffbc3e';
-    ctx.shadowBlur = 12;
+    const lw = Math.max(2, 5 * proj.scale);
+    const rg = ctx.createLinearGradient(proj.x - radius, proj.y - radius, proj.x + radius, proj.y + radius);
+    rg.addColorStop(0, '#fff3b0');
+    rg.addColorStop(0.5, '#ffb843');
+    rg.addColorStop(1, '#ff8a3c');
+    ctx.strokeStyle = rg;
+    ctx.lineWidth = lw;
+    ctx.shadowColor = 'rgba(255,170,60,0.75)';
+    ctx.shadowBlur = 10;
 
     ctx.beginPath();
-    ctx.ellipse(proj.x, proj.y, radius, radius * 0.6, 0, 0, Math.PI * 2);
+    ctx.ellipse(proj.x, proj.y, radius, radius * 0.52, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.shadowBlur = 0;
+    // inner shimmer ring
+    ctx.strokeStyle = `rgba(255,238,170,${0.25 + 0.2 * Math.sin((state.time || 0) * 3 + ring.z)})`;
+    ctx.lineWidth = Math.max(1, lw * 0.4);
+    ctx.beginPath();
+    ctx.ellipse(proj.x, proj.y, radius * 0.86, radius * 0.44, 0, 0, Math.PI * 2);
+    ctx.stroke();
 
     ctx.fillStyle = '#fff1a9';
     ctx.font = `${Math.max(9, 14 * proj.scale)}px monospace`;
@@ -462,7 +489,7 @@ function drawJet(ctx, state, width, height) {
   const roll = plane.roll || 0;
   const throttle = plane.throttle || 0;
   const time = state.time || 0;
-  const S = 1.35;
+  const S = 1.7;
 
   if (typeof drawJet.currentRoll === 'undefined') drawJet.currentRoll = 0;
   drawJet.currentRoll += (roll * 0.55 - drawJet.currentRoll) * 0.15;
@@ -483,15 +510,20 @@ function drawJet(ctx, state, width, height) {
   ctx.moveTo(-7, 26); ctx.lineTo(7, 26); ctx.lineTo(0, 26 + fl);
   ctx.closePath(); ctx.fill();
 
-  // wings (behind fuselage)
-  ctx.fillStyle = '#31435a';
+  // wings (behind fuselage) with top-lit gradient
+  const wl = ctx.createLinearGradient(-58, 2, -50, 18);
+  wl.addColorStop(0, '#54718f'); wl.addColorStop(0.5, '#3a5270'); wl.addColorStop(1, '#243650');
+  ctx.fillStyle = wl;
   ctx.beginPath();
   ctx.moveTo(-58, 8); ctx.lineTo(-6, 2); ctx.lineTo(-4, 12); ctx.lineTo(-50, 18);
   ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#3c516c';
+  ctx.strokeStyle = 'rgba(10,20,34,0.8)'; ctx.lineWidth = 1.2; ctx.stroke();
+  const wr = ctx.createLinearGradient(58, 2, 50, 18);
+  wr.addColorStop(0, '#31435a'); wr.addColorStop(0.6, '#2a3c56'); wr.addColorStop(1, '#1d2c44');
+  ctx.fillStyle = wr;
   ctx.beginPath();
   ctx.moveTo(58, 8); ctx.lineTo(6, 2); ctx.lineTo(4, 12); ctx.lineTo(50, 18);
-  ctx.closePath(); ctx.fill();
+  ctx.closePath(); ctx.fill(); ctx.stroke();
   // wingtip lights
   ctx.fillStyle = '#ff5d5d';
   ctx.beginPath(); ctx.arc(-57, 9, 2.4, 0, Math.PI * 2); ctx.fill();
@@ -504,17 +536,20 @@ function drawJet(ctx, state, width, height) {
   ctx.beginPath(); ctx.moveTo(4, -18); ctx.lineTo(16, 2); ctx.lineTo(2, 6); ctx.closePath(); ctx.fill();
 
   // fuselage
-  const body = ctx.createLinearGradient(-14, 0, 14, 0);
-  body.addColorStop(0, '#d8e4ee');
-  body.addColorStop(0.5, '#f4f9fd');
-  body.addColorStop(1, '#b9c9d8');
+  const body = ctx.createLinearGradient(-14, -10, 14, 10);
+  body.addColorStop(0, '#9fb4c6');
+  body.addColorStop(0.22, '#e6eef6');
+  body.addColorStop(0.5, '#ffffff');
+  body.addColorStop(0.78, '#c6d5e2');
+  body.addColorStop(1, '#8ba0b4');
+  const bodyStroke = 'rgba(40,58,80,0.85)';
   ctx.fillStyle = body;
   ctx.beginPath();
   ctx.moveTo(0, -34);
   ctx.bezierCurveTo(11, -22, 13, 4, 8, 24);
   ctx.lineTo(-8, 24);
   ctx.bezierCurveTo(-13, 4, -11, -22, 0, -34);
-  ctx.closePath(); ctx.fill();
+  ctx.closePath(); ctx.fill(); ctx.stroke();
 
   // canopy
   const cp = ctx.createLinearGradient(0, -26, 0, -6);
