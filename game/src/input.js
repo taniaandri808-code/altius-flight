@@ -1,53 +1,44 @@
-// Keyboard and pointer input. Held keys give a steering direction; one-shot presses (start or
-// restart, pause) are queued as bit flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice.
-
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
-
-export function createInput(target) {
-  let left = false;
-  let right = false;
-  let actions = 0;
+export function createInput(canvas) {
+  const held = new Set();
+  let pointer = null;
+  const controlKeys = new Set([
+    'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyA', 'KeyD', 'KeyW', 'KeyS',
+    'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'Space', 'Enter', 'KeyP', 'Escape',
+    'Digit1', 'Digit2', 'Digit3',
+  ]);
 
   window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) left = true;
-    else if (RIGHT.has(event.code)) right = true;
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
+    if (!controlKeys.has(event.code)) return;
+    held.add(event.code);
     event.preventDefault();
   });
-  window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) left = false;
-    else if (RIGHT.has(event.code)) right = false;
+  window.addEventListener('keyup', (event) => held.delete(event.code));
+  window.addEventListener('blur', () => held.clear());
+  canvas.addEventListener('pointermove', (event) => {
+    pointer = { x: event.clientX / innerWidth * 2 - 1, y: event.clientY / innerHeight * 2 - 1 };
   });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
-  window.addEventListener('blur', () => {
-    left = false;
-    right = false;
-  });
-  target.addEventListener('pointerdown', () => {
-    actions |= ACTION_CONFIRM;
-  });
+  canvas.addEventListener('pointerleave', () => { pointer = null; });
 
   return {
-    /** -1 for left, 1 for right, 0 for neither or both. */
-    direction() {
-      return (right ? 1 : 0) - (left ? 1 : 0);
+    steering() {
+      const left = held.has('ArrowLeft') || held.has('KeyA');
+      const right = held.has('ArrowRight') || held.has('KeyD');
+      const up = held.has('ArrowUp') || held.has('KeyW');
+      const down = held.has('ArrowDown');
+      const throttleUp = held.has('ShiftLeft') || held.has('ShiftRight');
+      const throttleDown = held.has('ControlLeft') || held.has('ControlRight') || held.has('KeyS');
+      return {
+        steerX: (right ? 1 : 0) - (left ? 1 : 0),
+        steerY: (down ? 1 : 0) - (up ? 1 : 0),
+        throttleUp,
+        throttleDown,
+        pointer,
+      };
     },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
+    startRequested() { return held.has('Space') || held.has('Enter'); },
+    pauseRequested() { return held.has('KeyP') || held.has('Escape'); },
+    get key1() { return held.has('Digit1'); },
+    get key2() { return held.has('Digit2'); },
+    get key3() { return held.has('Digit3'); },
   };
 }

@@ -1,141 +1,209 @@
-// Drawing only: the world's state and the current screen in, pixels out. The 1280x720 playfield
-// is scaled to fit the window and centred, the margin filled with the backdrop colour. Flat
-// rectangles and circles, canvas text for the HUD and the panels. Text that holds a number is
-// rebuilt only when the number changes, so a frame allocates nothing.
-import { FIELD, FONT, LIVES, PALETTE } from './config.js';
-import { KIND_COIN } from './world.js';
+import { drawTerrain } from './terrain.js';
+import { drawSky } from './sky.js';
+import { drawHud } from './hud.js';
+import { MISSIONS, missionStatus } from './missions.js';
+import { SCREEN_FLYING, SCREEN_GAMEOVER, SCREEN_MENU } from './state.js';
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_OVER = 'over';
-
-/** The panel's width; its height grows with its lines: room for the title, the lines and the prompt. */
-const PANEL = { width: 600, top: 134, line: 34, bottom: 70 };
-const LIFE_SIZE = 20;
-const LIFE_GAP = 8;
-
-function cachedLabel(prefix) {
-  let value = -1;
-  let text = '';
-  return function label(next) {
-    if (next !== value) {
-      value = next;
-      text = prefix + next;
-    }
-    return text;
-  };
-}
-
-export function createRenderer(canvas) {
+export function createRenderer(canvas, terrain) {
   const context = canvas.getContext('2d');
-  const view = { scale: 1, x: 0, y: 0 };
-  const scoreLabel = cachedLabel('Score ');
-  const levelLabel = cachedLabel('Level ');
-  const finalLabel = cachedLabel('Score ');
-  const bestLabel = cachedLabel('Best ');
+  let view = { width: 1, height: 1, scale: 1 };
 
   function resize() {
-    const ratio = window.devicePixelRatio || 1;
-    const width = Math.round(window.innerWidth * ratio);
-    const height = Math.round(window.innerHeight * ratio);
-    canvas.width = width;
-    canvas.height = height;
-    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
-    view.x = (width - FIELD.width * view.scale) / 2;
-    view.y = (height - FIELD.height * view.scale) / 2;
+    const scale = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.floor(window.innerWidth * scale);
+    canvas.height = Math.floor(window.innerHeight * scale);
+    view = { width: canvas.width / scale, height: canvas.height / scale, scale };
   }
 
-  const fonts = new Map();
-  function text(value, x, y, size, color, align) {
-    if (!fonts.has(size)) fonts.set(size, `${size}px ${FONT}`);
-    context.font = fonts.get(size);
-    context.fillStyle = color;
-    context.textAlign = align;
-    context.fillText(value, x, y);
-  }
-
-  function drawField(state) {
-    context.fillStyle = PALETTE.sky;
-    context.fillRect(0, 0, FIELD.width, FIELD.height);
-    context.fillStyle = PALETTE.ground;
-    context.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
-
-    const items = state.items;
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (!item.active) continue;
-      if (item.kind === KIND_COIN) {
-        context.fillStyle = PALETTE.coin;
-        context.beginPath();
-        context.arc(item.x + item.width / 2, item.y + item.height / 2, item.width / 2, 0, Math.PI * 2);
-        context.fill();
-      } else {
-        context.fillStyle = PALETTE.block;
-        context.fillRect(item.x, item.y, item.width, item.height);
-      }
-    }
-
-    const player = state.player;
-    // Blink while invulnerable after a hit: hidden on every other tenth of a second.
-    if (player.invulnerable === 0 || Math.floor(player.invulnerable * 10) % 2 === 1) {
-      context.fillStyle = PALETTE.player;
-      context.fillRect(player.x, player.y, player.width, player.height);
-    }
-  }
-
-  function drawHud(state) {
-    context.textBaseline = 'top';
-    text(scoreLabel(state.score), 24, 20, 28, PALETTE.text, 'left');
-    text(levelLabel(state.level), FIELD.width / 2, 20, 28, PALETTE.text, 'center');
-    const firstLife = FIELD.width - 24 - LIVES * (LIFE_SIZE + LIFE_GAP) + LIFE_GAP;
-    text('Lives', firstLife - 12, 20, 28, PALETTE.text, 'right');
-    for (let life = 0; life < LIVES; life += 1) {
-      context.fillStyle = life < state.lives ? PALETTE.player : PALETTE.ground;
-      context.fillRect(firstLife + life * (LIFE_SIZE + LIFE_GAP), 24, LIFE_SIZE, LIFE_SIZE);
-    }
-  }
-
-  function drawPanel(title, lines, prompt) {
-    const height = PANEL.top + lines.length * PANEL.line + PANEL.bottom;
-    const x = (FIELD.width - PANEL.width) / 2;
-    const y = (FIELD.height - height) / 2;
-    context.fillStyle = PALETTE.panel;
-    context.fillRect(x, y, PANEL.width, height);
-    context.textBaseline = 'alphabetic';
-    text(title, FIELD.width / 2, y + 78, 48, PALETTE.text, 'center');
-    for (let index = 0; index < lines.length; index += 1) {
-      text(lines[index], FIELD.width / 2, y + PANEL.top + index * PANEL.line, 22, PALETTE.muted, 'center');
-    }
-    text(prompt, FIELD.width / 2, y + height - 40, 24, PALETTE.coin, 'center');
-  }
-
-  const TITLE_LINES = ['Dodge the red blocks. Catch the gold coins.', 'Move with ← → or A D.  Pause with P.', ''];
-  const PAUSED_LINES = ['The blocks will wait for you.'];
-  const OVER_LINES = ['', ''];
-
-  /** Paint one frame: the field, then the HUD or a panel for the screen the game is on. */
-  function draw(state, screen, best) {
-    context.setTransform(1, 0, 0, 1, 0, 0);
-    context.fillStyle = PALETTE.backdrop;
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
-    drawField(state);
-    if (screen === SCREEN_TITLE) {
-      TITLE_LINES[2] = bestLabel(best);
-      drawPanel('Block Dodger', TITLE_LINES, 'Press Space or click to start');
-      return;
-    }
-    drawHud(state);
-    if (screen === SCREEN_PAUSED) drawPanel('Paused', PAUSED_LINES, 'Press P to resume');
-    else if (screen === SCREEN_OVER) {
-      OVER_LINES[0] = finalLabel(state.score);
-      OVER_LINES[1] = bestLabel(best);
-      drawPanel('Game over', OVER_LINES, 'Press Space or click to play again');
-    }
+  function draw(state) {
+    const { width, height, scale } = view;
+    context.setTransform(scale, 0, 0, scale, 0, 0);
+    context.clearRect(0, 0, width, height);
+    drawSky(context, width, height, state.time || 0, state.plane?.y || 100);
+    drawTerrain(context, terrain, { x: state.plane?.x || 0, z: (state.plane?.z || 0) - 120 }, width, height);
+    drawRings(context, state, width, height);
+    drawSmoke(context, state, width, height);
+    drawJet(context, state, width, height);
+    if (state.explosion?.active || state.crashTimer > 0) drawExplosion(context, state, width, height);
+    drawHud(context, state, width, height, getMissionText(state));
+    if (state.screen === SCREEN_MENU || state.screen === 'title') drawMenu(context, state, width, height);
+    if (state.screen === SCREEN_GAMEOVER || state.screen === 'over') drawGameOver(context, state, width, height);
+    if (state.screen === 'paused') drawPanel(context, width, height, 'FLIGHT PAUSED', ['AUTOPILOT HOLDING ALTITUDE'], 'PRESS P TO RESUME');
+    if (state.eventTimer > 0 || state.eventMessage) drawEvent(context, state, width, height);
   }
 
   resize();
   window.addEventListener('resize', resize);
-  return { draw };
+  return { draw, resize };
+}
+
+function getMissionText(state) {
+  const mission = MISSIONS[state.missionIndex ?? state.missionSelection ?? 0] || MISSIONS[0];
+  return `${mission.name} // ${missionStatus(state)}`;
+}
+
+function project(x, y, z, plane, width, height) {
+  const relativeZ = z - plane.z;
+  const depth = clamp(relativeZ / 2600, 0.06, 1);
+  const scale = 1 / (0.22 + depth * 1.45);
+  return {
+    x: width / 2 + (x - plane.x) * scale * 0.65,
+    y: height * 0.48 + (height * 0.4 - y * 1.6) * scale,
+    scale,
+  };
+}
+
+function drawRings(ctx, state, width, height) {
+  for (const ring of state.rings || []) {
+    if (ring.hit || ring.z < state.plane.z - 70 || ring.z > state.plane.z + 2800) continue;
+    const point = project(ring.x, ring.y, ring.z, state.plane, width, height);
+    const radius = ring.radius * point.scale * 0.65;
+    ctx.strokeStyle = '#f6d66a';
+    ctx.lineWidth = Math.max(2, 7 * point.scale);
+    ctx.shadowColor = '#ffbc3e';
+    ctx.shadowBlur = 16;
+    ctx.beginPath();
+    ctx.ellipse(point.x, point.y, radius, radius * 0.7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#fff1a9';
+    ctx.font = `${Math.max(10, 16 * point.scale)}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText('GATE', point.x, point.y - radius - 8);
+  }
+}
+
+function drawSmoke(ctx, state, width, height) {
+  for (const puff of state.smoke || []) {
+    const point = project(puff.x, puff.y, puff.z, state.plane, width, height);
+    ctx.fillStyle = `rgba(210, 220, 220, ${clamp((puff.life || 0) * 0.34, 0, 0.34)})`;
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, (10 + (1 - puff.life) * 18) * point.scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawJet(ctx, state, width, height) {
+  const plane = state.plane || {};
+  const centerX = width / 2;
+  const centerY = height * 0.72 + (plane.touchdown || 0) * 10;
+  ctx.save();
+  ctx.translate(centerX, centerY);
+  ctx.rotate((plane.roll || 0) * 0.22);
+  ctx.shadowColor = '#52d9ef';
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = '#dceef1';
+  ctx.strokeStyle = '#102938';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, -62);
+  ctx.lineTo(13, -14);
+  ctx.lineTo(62, 28);
+  ctx.lineTo(15, 22);
+  ctx.lineTo(0, 58);
+  ctx.lineTo(-15, 22);
+  ctx.lineTo(-62, 28);
+  ctx.lineTo(-13, -14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#46bfd6';
+  ctx.beginPath();
+  ctx.moveTo(0, -50);
+  ctx.lineTo(9, 7);
+  ctx.lineTo(0, 38);
+  ctx.lineTo(-9, 7);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ff9f43';
+  ctx.beginPath();
+  ctx.arc(0, 38, 8 + (plane.throttle || 0) * 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  if ((state.damage || 0) > 0) {
+    ctx.strokeStyle = '#ff5c62';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, 73, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+function drawExplosion(ctx, state, width, height) {
+  const explosion = state.explosion || {};
+  const progress = clamp((explosion.age || 0) / (explosion.duration || 2), 0, 1);
+  const radius = 38 + (1 - progress) * 120;
+  const centerX = width / 2;
+  const centerY = height * 0.72;
+  const gradient = ctx.createRadialGradient(centerX, centerY, 4, centerX, centerY, radius);
+  gradient.addColorStop(0, 'rgba(255, 245, 170, .95)');
+  gradient.addColorStop(0.35, 'rgba(255, 142, 48, .8)');
+  gradient.addColorStop(1, 'rgba(255, 52, 35, 0)');
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawMenu(ctx, state, width, height) {
+  const selected = state.missionSelection ?? state.missionIndex ?? 0;
+  drawPanel(ctx, width, height, 'ALTIUS', [
+    'FLIGHT OPERATIONS ONLINE',
+    'ARROWS / WASD  STEER     SHIFT / CTRL  THROTTLE',
+    'MOUSE  OPTIONAL STEERING     P  PAUSE',
+  ], 'PRESS SPACE OR CLICK TO LAUNCH');
+  ctx.fillStyle = '#f4d35e';
+  ctx.font = '700 15px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('MISSION SELECT', width / 2, height * 0.69);
+  MISSIONS.forEach((mission, index) => {
+    const x = width / 2 + (index - 1) * Math.min(190, width * 0.22);
+    ctx.fillStyle = index === selected ? '#f4d35e' : '#89cbd2';
+    ctx.fillText(`${index === selected ? '▶ ' : ''}${mission.name}`, x, height * 0.74);
+  });
+}
+
+function drawGameOver(ctx, state, width, height) {
+  drawPanel(ctx, width, height, 'MISSION FAILED', [
+    `SCORE  ${state.score ?? 0}`,
+    `BEST   ${state.bestScore ?? state.best ?? 0}`,
+    'AIRCRAFT SYSTEMS OFFLINE',
+  ], 'PRESS SPACE TO RESTART');
+}
+
+function drawPanel(ctx, width, height, title, lines, prompt) {
+  const panelWidth = Math.min(width * 0.78, 760);
+  const panelHeight = Math.min(height * 0.58, 390);
+  const panelX = (width - panelWidth) / 2;
+  const panelY = height * 0.14;
+  ctx.fillStyle = 'rgba(3, 13, 24, .88)';
+  ctx.fillRect(panelX, panelY, panelWidth, panelHeight);
+  ctx.strokeStyle = 'rgba(95, 222, 230, .75)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(panelX, panelY, panelWidth, panelHeight);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#e9fbff';
+  ctx.font = '700 48px monospace';
+  ctx.fillText(title, width / 2, height * 0.31);
+  ctx.fillStyle = '#89cbd2';
+  ctx.font = '15px monospace';
+  lines.forEach((line, index) => ctx.fillText(line, width / 2, height * 0.43 + index * 28));
+  ctx.fillStyle = '#f4d35e';
+  ctx.font = '700 16px monospace';
+  ctx.fillText(prompt, width / 2, height * 0.62);
+}
+
+function drawEvent(ctx, state, width, height) {
+  if (!state.eventMessage) return;
+  ctx.fillStyle = '#ffe8a3';
+  ctx.font = '700 20px monospace';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#ffbc3e';
+  ctx.shadowBlur = 10;
+  ctx.fillText(state.eventMessage, width / 2, height * 0.25);
+  ctx.shadowBlur = 0;
+}
+
+function clamp(value, minimum, maximum) {
+  return Math.max(minimum, Math.min(maximum, value));
 }
