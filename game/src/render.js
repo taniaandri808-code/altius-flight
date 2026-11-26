@@ -3,6 +3,34 @@ import { drawHud } from './hud.js';
 import { MISSIONS, missionStatus } from './missions.js';
 import { SCREEN_FLYING, SCREEN_GAMEOVER, SCREEN_MENU } from './state.js';
 
+// ---------- 3D camera ----------
+const FOG = [236, 190, 140];       // warm dusk fog
+const SUN = { x: -0.52, y: -0.42, z: 0.74 };  // low sun direction (normalized-ish)
+const HORIZON_RATIO = 0.45;
+const Z_NEAR = 55;
+const Z_FAR = 3600;
+const ROWS = 56;
+const COLS = 30;
+const HEIGHT_SCALE = 1.35;
+
+function landColor(h, jitter) {
+  if (h < -2) return [46, 96, 128];
+  if (h < 4) return [214, 194, 138];
+  if (h < 14) return [96, 152, 74];
+  if (h < 24) return [62, 108, 58];
+  if (h < 34) return [92, 104, 72];
+  if (h < 46) return [140, 128, 106];
+  if (h < 56) return [212, 214, 206];
+  return [246, 248, 244];
+}
+
+function shadeFace(r, g, b, lit, haze, width3) {
+  const f = 0.62 + 0.55 * lit;
+  const out = [r * f, g * f, b * f];
+  for (let k = 0; k < 3; k++) out[k] += (FOG[k] - out[k]) * haze;
+  return `rgb(${Math.round(Math.max(0, Math.min(255, out[0])))},${Math.round(Math.max(0, Math.min(255, out[1])))},${Math.round(Math.max(0, Math.min(255, out[2])))})`;
+}
+
 export function createRenderer(canvas, terrain) {
   const context = canvas.getContext('2d');
   let view = { width: 1, height: 1, scale: 1 };
@@ -14,6 +42,21 @@ export function createRenderer(canvas, terrain) {
     view = { width: canvas.width / scale, height: canvas.height / scale, scale };
   }
 
+  // perspective projection
+  function makeProjector(width, height, cam) {
+    const focal = width * 0.92;
+    const horizonY = height * HORIZON_RATIO;
+    return function project(wx, wy, wz) {
+      const dz = wz - cam.z;
+      const s = focal / Math.max(dz, 12);
+      return {
+        x: width / 2 + (wx - cam.x) * s,
+        y: horizonY + (cam.y - wy) * s,
+        s, dz, visible: dz > 10,
+      };
+    };
+  }
+
   function draw(state) {
     const { width, height, scale } = view;
     context.setTransform(scale, 0, 0, scale, 0, 0);
@@ -21,15 +64,16 @@ export function createRenderer(canvas, terrain) {
 
     const plane = state.plane || {};
     const time = state.time || 0;
+    const cam = { x: plane.x || 0, y: (plane.y || 100) + 55, z: plane.z || 0 };
+    const project = makeProjector(width, height, cam);
+    const horizonY = height * HORIZON_RATIO;
 
     drawSky(context, width, height, time, plane.y || 100);
-    drawPerspectiveGround(context, terrain, plane, width, height, time);
-    drawMountains(context, width, height, plane, time);
-    drawWater(context, width, height, plane, time);
-    drawScenery(context, terrain, plane, width, height, time);
+    drawGroundMesh(context, terrain, cam, project, width, height, horizonY);
+    drawRings(context, state, project, width, height);
+    drawSmoke(context, state, project, width, height);
+    drawScenery(context, terrain, cam, project, width, height, time);
     drawClouds(context, width, height, time, plane.y || 100);
-    drawRings(context, state, width, height);
-    drawSmoke(context, state, width, height);
     drawJet(context, state, width, height);
     if (state.explosion?.active || state.crashTimer > 0) drawExplosion(context, state, width, height);
     drawHud(context, state, width, height, getMissionText(state));
@@ -49,294 +93,182 @@ function getMissionText(state) {
   return `${mission.name} // ${missionStatus(state)}`;
 }
 
-const HORIZON_RATIO = 0.45;
-const GROUND_ROWS = 60;
-const FAR_PLANE = 4000;
+// ---------- the 3D terrain mesh ----------
+function drawGroundMesh(ctx, terrain, cam, project, width, height, horizonY) {
+  // warm fog band right at the horizon
+  const fogBand = ctx.createLinearGradient(0, horizonY - 14, 0, horizonY + 30);
+  fogBand.addColorStop(0, 'rgba(236,190,140,0)');
+  fogBand.addColorStop(0.55, `rgb(${FOG.join(',')})`);
+  fogBand.addColorStop(1, `rgba(${FOG.join(',')},0.4)`);
+  ctx.fillStyle = fogBand;
+  ctx.fillRect(0, horizonY - 14, width, 44);
 
-function project(planeX, planeY, planeZ, worldX, worldY, worldZ, width, height) {
-  const dz = worldZ - planeZ;
-  if (dz <= 0.5) return { x: width / 2, y: height * 0.85, scale: 10, visible: false };
-  const horizonY = height * HORIZON_RATIO;
-  const depth = Math.min(1, dz / FAR_PLANE);
-  const scale = 1 / (0.08 + depth * 1.8);
-  const screenX = width / 2 + (worldX - planeX) * scale;
-  const screenY = horizonY + (planeY - worldY) * scale * 0.45;
-  return { x: screenX, y: screenY, scale, depth, visible: screenY > horizonY - 50 && screenY < height + 50 };
-}
-
-function drawPerspectiveGround(ctx, terrain, plane, width, height, time) {
-  const horizonY = height * HORIZON_RATIO;
-  const focal = width * 0.9;
-  const zNear = 60, zFar = 3400;
-  const rows = 46;
-  const hazeColor = [206, 214, 196];
-
-  const yFor = (dz) => horizonY + (height - horizonY) * (130 / (dz + 130));
-  const xFor = (worldX, dz) => width / 2 + ((worldX - plane.x) * focal) / (dz + 90);
-  const worldFor = (sx, dz) => plane.x + ((sx - width / 2) * (dz + 90)) / focal;
-  const hazeAt = (depth) => Math.pow(depth, 1.9);
-
-  const groundGrad = ctx.createLinearGradient(0, horizonY, 0, height);
-  for (let i = 0; i <= rows; i++) {
-    const t = i / rows;
-    const dz = zNear * Math.pow(zFar / zNear, t);
-    const z = plane.z + dz;
-    const depth = Math.min(1, dz / zFar);
-    const haze = hazeAt(depth);
-    const shade = 1.04 - t * 0.16;
-    const spanX = 700 + t * 1500;
-    let r = 0, g = 0, b = 0, n = 0;
-    for (let s = 0; s < 4; s++) {
-      const zz = plane.z + dz + s * 55;
-      const c = parseColor(terrain.color(plane.x + 320, zz));
-      r += c[0]; g += c[1]; b += c[2]; n++;
+  let prevRow = null;
+  for (let i = 0; i <= ROWS; i++) {
+    const t = i / ROWS;
+    const dz = Z_NEAR * Math.pow(Z_FAR / Z_NEAR, t);
+    const z = cam.z + dz;
+    const halfSpan = (width * 0.5) / (width * 0.92) * dz;
+    const row = [];
+    for (let j = 0; j <= COLS; j++) {
+      const wx = cam.x + ((j / COLS) - 0.5) * 2 * halfSpan;
+      const h = terrain.height(wx, z);
+      const p = project(wx, h * HEIGHT_SCALE, z);
+      row.push({ wx, h, x: p.x, y: p.y, s: p.s, dz: p.dz });
     }
-    const green = [92, 146, 74];
-    const col0 = [r / n, g / n, b / n].map((c, k) => c * (1 - 0.45) + green[k] * 0.45);
-    const col = col0.map((c, k) => Math.round((c + (hazeColor[k] - c) * haze) * shade));
-    groundGrad.addColorStop(Math.min(1, t), `rgb(${col.join(',')})`);
-  }
-  ctx.fillStyle = groundGrad;
-  ctx.fillRect(0, horizonY, width, height - horizonY);
-
-  // soft grass variation patches (lit + shaded, sunset-tinted)
-  for (let i = 0; i < 26; i++) {
-    const hx = hash32(i * 73856093 + 41);
-    const hz = hash32(i * 19349663 + 59);
-    const t = (hz % 1000) / 1000;
-    const dz = 90 + Math.pow(zFar / zNear, t) * (zFar / 3400) * 0 + t * 2600;
-    const py = yFor(dz);
-    const px = width / 2 + (((hx % 1000) / 1000 - 0.5) * 2 * (dz + 90) * width * 0.45) / focal;
-    const pw = Math.max(6, (26 + 44 * (1 - t)) * (0.65 + 0.75 * Math.abs(Math.sin(i * 3.3))));
-    const ph = pw * 0.42;
-    const lit = (hx % 2) === 0;
-    const g = ctx.createRadialGradient(px, py, 1, px, py, pw);
-    const a = 0.16 * (1 - t * 0.4);
-    if (lit) {
-      g.addColorStop(0, `rgba(196,182,96,${a})`);
-      g.addColorStop(1, 'rgba(196,182,96,0)');
-    } else {
-      g.addColorStop(0, `rgba(30,54,30,${a * 0.9})`);
-      g.addColorStop(1, 'rgba(30,54,30,0)');
-    }
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(px, py, pw, ph, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // rolling hill shading bands (subtle, moving with plane)
-  for (let i = 0; i < 7; i++) {
-    const phase = Math.sin(plane.z * 0.0009 + i * 2.1) * 0.5 + 0.5;
-    const y = horizonY + (height - horizonY) * (0.12 + phase * 0.8);
-    const h = 10 + 26 * (1 - phase);
-    const sg = ctx.createLinearGradient(0, y - h, 0, y + h);
-    sg.addColorStop(0, 'rgba(0,0,0,0)');
-    sg.addColorStop(0.5, 'rgba(20,40,24,0.10)');
-    sg.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = sg;
-    ctx.fillRect(0, y - h, width, h * 2);
-  }
-
-  // water spans (perspective bands)
-  for (let i = 0; i < rows; i += 2) {
-    const t = i / rows;
-    const dz = zNear * Math.pow(zFar / zNear, t);
-    const z = plane.z + dz;
-    const depth = Math.min(1, dz / zFar);
-    const haze = hazeAt(depth);
-    const topY = yFor(zNear * Math.pow(zFar / zNear, (i + 2) / rows));
-    const botY = yFor(dz);
-    const steps = 36;
-    let spanStart = -1;
-    for (let s = 0; s <= steps; s++) {
-      const wx = worldFor((s / steps) * width, dz);
-      const isWater = terrain.height(wx, z) < -2;
-      if (isWater && spanStart < 0) spanStart = s;
-      if ((!isWater || s === steps) && spanStart >= 0) {
-        const x0 = xFor(worldFor((spanStart / steps) * width, dz), dz);
-        const x1 = xFor(wx, dz);
-        const wl = ctx.createLinearGradient(0, topY, 0, botY);
-        const rf = 1 - haze * 0.35;
-        wl.addColorStop(0, `rgba(${Math.round(172 * rf + 60 * haze)},${Math.round(198 * rf)},${Math.round(216 * rf)},0.88)`);
-        wl.addColorStop(1, `rgba(${Math.round(96 * rf)},${Math.round(152 * rf)},${Math.round(178 * rf)},0.92)`);
-        ctx.fillStyle = wl;
-        ctx.fillRect(Math.min(x0, x1), topY, Math.abs(x1 - x0) + 1, botY - topY);
-        const glintX = width * 0.72;
-        if (glintX > Math.min(x0, x1) && glintX < Math.max(x0, x1) && depth < 0.85) {
-          const gw = Math.max(3, (width / steps) * 1.8);
-          const gg = ctx.createLinearGradient(glintX - gw, 0, glintX + gw, 0);
-          gg.addColorStop(0, 'rgba(255,236,170,0)');
-          gg.addColorStop(0.5, `rgba(255,236,170,${0.45 * (1 - haze)})`);
-          gg.addColorStop(1, 'rgba(255,236,170,0)');
-          ctx.fillStyle = gg;
-          ctx.fillRect(glintX - gw, topY, gw * 2, botY - topY);
+    if (prevRow) {
+      for (let j = 0; j < COLS; j++) {
+        const a = prevRow[j], b = prevRow[j + 1], c = row[j + 1], d = row[j];
+        if (a.dz < 12 || c.dz < 12) continue;
+        // per-face normal shading
+        const dhx = (b.h - a.h);
+        const dhz = (d.h - a.h);
+        const nx = -dhx * HEIGHT_SCALE, nz = -dhz * HEIGHT_SCALE, ny = 1;
+        const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+        const lit = Math.max(0, (nx * SUN.x + ny * SUN.y + nz * SUN.z) / nl);
+        const haze = Math.pow(Math.min(1, dz / Z_FAR), 1.5);
+        const base = landColor((a.h + b.h + c.h + d.h) / 4);
+        if (base === landColor(-3)) {
+          // water face: sky-tinted, plus sun glint stripe
+          const glint = Math.exp(-Math.pow((a.wx - cam.x + dz * 0.35) / (dz * 0.16), 2));
+          const wr = 60 + 150 * glint, wg = 110 + 90 * glint, wb = 150 + 60 * glint;
+          ctx.fillStyle = shadeFace(wr, wg, wb, 0.9, haze * 0.85);
+        } else {
+          const jitter = ((hash32((j * 131 + i * 613) | 0) % 100) / 100 - 0.5) * 10;
+          ctx.fillStyle = shadeFace(base[0] + jitter, base[1] + jitter, base[2] + jitter, lit, haze);
         }
-        spanStart = -1;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineTo(c.x, c.y);
+        ctx.lineTo(d.x, d.y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
       }
     }
+    prevRow = row;
   }
 
-  // runway
+  // runway 3D strip on top of the mesh
   const rw = terrain.runway || { x: 0, z: 1420, width: 150, length: 900 };
-  const nearZ = Math.max(rw.z, plane.z + 20);
-  const farZ = rw.z + rw.length;
-  if (farZ > plane.z + 30) {
-    const x1a = xFor(rw.x - rw.width / 2, nearZ - plane.z), x1b = xFor(rw.x + rw.width / 2, nearZ - plane.z);
-    const y1 = yFor(nearZ - plane.z);
-    const x2a = xFor(rw.x - rw.width / 2, farZ - plane.z), x2b = xFor(rw.x + rw.width / 2, farZ - plane.z);
-    const y2 = yFor(farZ - plane.z);
-    if (y1 > horizonY) {
-      ctx.fillStyle = '#3d454b';
+  const zA = Math.max(rw.z, cam.z + 24);
+  const zB = rw.z + rw.length;
+  if (zB > cam.z + 30) {
+    const pa = project(rw.x - rw.width / 2, terrain.height(rw.x, zA) * HEIGHT_SCALE + 1, zA);
+    const pb = project(rw.x + rw.width / 2, terrain.height(rw.x, zA) * HEIGHT_SCALE + 1, zA);
+    const pc = project(rw.x + rw.width / 2, terrain.height(rw.x, zB) * HEIGHT_SCALE + 1, zB);
+    const pd = project(rw.x - rw.width / 2, terrain.height(rw.x, zB) * HEIGHT_SCALE + 1, zB);
+    if (pa.y > horizonY - 40) {
+      const rg = ctx.createLinearGradient(0, pc.y, 0, pb.y);
+      rg.addColorStop(0, '#4a5258');
+      rg.addColorStop(1, '#323a40');
+      ctx.fillStyle = rg;
       ctx.beginPath();
-      ctx.moveTo(x1a, y1); ctx.lineTo(x1b, y1); ctx.lineTo(x2b, y2); ctx.lineTo(x2a, y2);
+      ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.lineTo(pc.x, pc.y); ctx.lineTo(pd.x, pd.y);
       ctx.closePath(); ctx.fill();
-      ctx.fillStyle = 'rgba(249,233,165,0.9)';
-      const dashes = 8;
-      for (let d = 0; d < dashes; d++) {
-        const f0 = d / dashes, f1 = f0 + 0.35 / dashes;
-        const zA = nearZ + (farZ - nearZ) * f0, zB = nearZ + (farZ - nearZ) * f1;
-        const dx0 = xFor(rw.x, zA - plane.z), dx1 = xFor(rw.x, zB - plane.z);
-        const dy0 = yFor(zA - plane.z), dy1 = yFor(zB - plane.z);
-        const w0 = Math.max(1, (x1b - x1a) * 0.03 * (1 - f0));
-        ctx.fillRect(dx0 - w0 / 2, dy0, w0, dy1 - dy0);
+      ctx.fillStyle = 'rgba(249,233,165,0.92)';
+      const dashes = 10;
+      for (let k = 0; k < dashes; k++) {
+        const f0 = k / dashes, f1 = f0 + 0.32 / dashes;
+        const z0 = zA + (zB - zA) * f0, z1 = zA + (zB - zA) * f1;
+        const m0 = project(rw.x, terrain.height(rw.x, z0) * HEIGHT_SCALE + 1, z0);
+        const m1 = project(rw.x, terrain.height(rw.x, z1) * HEIGHT_SCALE + 1, z1);
+        const w0 = Math.max(1, pb.x - pa.x);
+        ctx.fillRect(m0.x - w0 * 0.018, m0.y, w0 * 0.036, Math.max(1, m1.y - m0.y));
       }
     }
   }
 }
 
-function drawMountains(ctx, width, height, plane, time) {
-  const horizonY = height * HORIZON_RATIO;
-  const layers = [
-    { h: 0.13, col: [122, 108, 150], op: 0.55, freq: 3.1, seed: 11, par: 0.04 },
-    { h: 0.09, col: [96, 100, 134], op: 0.68, freq: 4.3, seed: 71, par: 0.08 },
-    { h: 0.055, col: [70, 92, 108], op: 0.8, freq: 5.7, seed: 131, par: 0.15 },
-  ];
-  for (const L of layers) {
-    ctx.beginPath();
-    ctx.moveTo(0, horizonY + 2);
-    const shift = plane.x * L.par;
-    for (let x = 0; x <= width; x += 6) {
-      const u = (x + shift * width) * 0.004 * L.freq;
-      const n = Math.sin(u + L.seed) * 0.6 + Math.sin(u * 2.17 + L.seed * 1.7) * 0.28 + Math.sin(u * 4.9 + L.seed * 2.3) * 0.12;
-      const y = horizonY - (0.45 + 0.55 * (n * 0.5 + 0.5)) * height * L.h;
-      ctx.lineTo(x, y);
-    }
-    ctx.lineTo(width, horizonY + 2);
-    ctx.closePath();
-    ctx.fillStyle = `rgba(${L.col.join(',')},${L.op})`;
-    ctx.fill();
-  }
-}
-
-function drawWater(ctx, width, height, plane, time) {
-  // integrated into drawPerspectiveGround
-}
-
-function drawScenery(ctx, terrain, plane, width, height, time) {
+function drawScenery(ctx, terrain, cam, project, width, height, time) {
   const objects = [];
-  const numWindmills = 8;
-  const numTrees = 24;
-  const numBuildings = 4;
-
-  for (let i = 0; i < numWindmills; i++) {
-    const hash = hash32(i * 73856093 + 19349663);
-    const x = (hash / 4294967296 - 0.5) * 2200;
-    const z = 500 + (hash32(i * 19349663 + 83492791) / 4294967296) * 3000;
-    const y = terrain.height(x, z);
-    objects.push({ type: 'windmill', x, y, z, phase: hash / 4294967296 * Math.PI * 2 });
+  for (let i = 0; i < 10; i++) {
+    const hsh = hash32(i * 73856093 + 19349663);
+    const x = (hsh / 4294967296 - 0.5) * 2400;
+    const z = 400 + (hash32(i * 19349663 + 83492791) / 4294967296) * 2800;
+    objects.push({ type: 'windmill', x, y: terrain.height(x, z), z, phase: hsh / 4294967296 * Math.PI * 2 });
   }
-
-  for (let i = 0; i < numTrees; i++) {
-    const hash = hash32(i * 83492791 + 73856093);
-    const x = (hash / 4294967296 - 0.5) * 1800;
-    const z = 300 + (hash32(i * 73856093 + 19349663) / 4294967296) * 3500;
-    const y = terrain.height(x, z);
-    objects.push({ type: 'tree', x, y, z, variant: Math.floor(hash / 4294967296 * 3) });
+  for (let i = 0; i < 30; i++) {
+    const hsh = hash32(i * 83492791 + 73856093);
+    const x = (hsh / 4294967296 - 0.5) * 2000;
+    const z = 220 + (hash32(i * 73856093 + 19349663) / 4294967296) * 3300;
+    objects.push({ type: 'tree', x, y: terrain.height(x, z), z, variant: Math.floor(hsh / 4294967296 * 3) });
   }
-
-  for (let i = 0; i < numBuildings; i++) {
-    const hash = hash32(i * 19349663 + 83492791);
-    const x = (hash / 4294967296 - 0.5) * 600;
-    const z = 1200 + (hash32(i * 83492791 + 73856093) / 4294967296) * 800;
-    const y = terrain.height(x, z);
-    objects.push({ type: 'building', x, y, z, variant: Math.floor(hash / 4294967296 * 2) });
+  for (let i = 0; i < 5; i++) {
+    const hsh = hash32(i * 19349663 + 83492791);
+    const x = (hsh / 4294967296 - 0.5) * 700;
+    const z = 1200 + (hash32(i * 83492791 + 73856093) / 4294967296) * 900;
+    objects.push({ type: 'building', x, y: terrain.height(x, z), z, variant: Math.floor(hsh / 4294967296 * 2) });
   }
-
   objects.sort((a, b) => b.z - a.z);
-
   for (const obj of objects) {
-    const proj = project(plane.x, plane.y, plane.z, obj.x, obj.y, obj.z, width, height);
-    if (!proj.visible) continue;
-
+    const proj = project(obj.x, obj.y * HEIGHT_SCALE, obj.z);
+    if (!proj.visible || proj.y > height + 40 || proj.y < -40) continue;
+    const lit = 0.9;
+    const haze = Math.pow(Math.min(1, proj.dz / Z_FAR), 1.5);
     ctx.save();
     ctx.translate(proj.x, proj.y);
-    ctx.scale(proj.scale, proj.scale);
-
+    const s = Math.min(proj.s, 3);
+    ctx.scale(s, s);
     try {
-      if (obj.type === 'windmill') drawWindmill(ctx, obj, time);
-      else if (obj.type === 'tree') drawTree(ctx, obj);
-      else if (obj.type === 'building') drawBuilding(ctx, obj);
-    } catch (e) { /* skip one object, never kill the frame */ }
-
+      if (obj.type === 'windmill') drawWindmill(ctx, obj, time, haze);
+      else if (obj.type === 'tree') drawTree(ctx, obj, haze);
+      else if (obj.type === 'building') drawBuilding(ctx, obj, haze);
+    } catch (e) { /* skip object */ }
     ctx.restore();
   }
 }
 
-function drawWindmill(ctx, obj, time) {
-  const bladeAngle = time * 3 + obj.phase;
-
-  ctx.fillStyle = '#2a2a2a';
+function drawWindmill(ctx, obj, time, haze) {
+  const col = (base) => shadeFace(base[0], base[1], base[2], 0.85, haze);
+  ctx.fillStyle = col([210, 205, 195]);
   ctx.beginPath();
-  ctx.moveTo(-3, 0);
-  ctx.lineTo(3, 0);
-  ctx.lineTo(1, -80);
-  ctx.lineTo(-1, -80);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = '#3a3a3a';
+  ctx.moveTo(-5, 0); ctx.lineTo(5, 0); ctx.lineTo(1.6, -78); ctx.lineTo(-1.6, -78);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = col([150, 145, 135]);
   ctx.beginPath();
-  ctx.moveTo(-1, 0);
-  ctx.lineTo(1, 0);
-  ctx.lineTo(0.5, -80);
-  ctx.lineTo(-0.5, -80);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.strokeStyle = '#1a1a1a';
-  ctx.lineWidth = 2;
+  ctx.moveTo(-5, 0); ctx.lineTo(-2, 0); ctx.lineTo(-0.8, -78); ctx.lineTo(-1.6, -78);
+  ctx.closePath(); ctx.fill();
+  ctx.save();
+  ctx.translate(0, -78);
+  const blade = shadeFace([235, 235, 230], 1, haze);
+  ctx.fillStyle = blade;
+  ctx.strokeStyle = 'rgba(60,60,60,0.6)';
+  ctx.lineWidth = 1.5;
   for (let i = 0; i < 3; i++) {
-    const a = bladeAngle + i * Math.PI * 2 / 3;
+    const a = time * 2.6 + obj.phase + i * Math.PI * 2 / 3;
     ctx.beginPath();
-    ctx.moveTo(0, -76);
-    ctx.lineTo(Math.sin(a) * 35, -76 - Math.cos(a) * 35);
-    ctx.stroke();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a) * 6, Math.sin(a) * 6);
+    ctx.lineTo(Math.cos(a + 0.22) * 44, Math.sin(a + 0.22) * 44);
+    ctx.lineTo(Math.cos(a + 0.34) * 40, Math.sin(a + 0.34) * 40);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
   }
-
-  ctx.fillStyle = '#444';
-  ctx.beginPath();
-  ctx.arc(0, -76, 4, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.fillStyle = col([120, 120, 118]);
+  ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
 }
 
-function drawTree(ctx, obj) {
-  const variant = (typeof obj.variant === 'number' && isFinite(obj.variant)) ? obj.variant : 0;
-  const h = 25 + variant * 8;
-  const w = 12 + variant * 3;
-
-  ctx.fillStyle = '#3a2a18';
-  ctx.fillRect(-2, -8, 4, 8);
-
+function drawTree(ctx, obj, haze) {
   const v = (obj.variant || 0) % 3;
-  const dark = ['#14380f', '#173f12', '#1b4a16'];
-  const light = ['#2e6b22', '#357a28', '#3f8a30'];
-  const layers = 3;
-  for (let layer = 0; layer < layers; layer++) {
-    const ly = -8 - (h - 8) * (layer / layers);
-    const lw = w * (1 - layer * 0.26);
-    const lh = (h - 8) / layers + 4;
-    ctx.fillStyle = layer === 0 ? light[v] : dark[v];
+  const trunk = shadeFace([96, 66, 40], 0.8, haze);
+  ctx.fillStyle = trunk;
+  ctx.fillRect(-2.4, -9, 4.8, 9);
+  const darkL = [[22, 58, 18], [26, 66, 20], [30, 76, 24]][v];
+  const lightL = [[52, 104, 38], [60, 116, 44], [70, 128, 52]][v];
+  for (let layer = 0; layer < 3; layer++) {
+    const ly = -9 - (h - 9) * (layer / 3);
+    const lw = (13 + v * 3) * (1 - layer * 0.24);
+    const lh = (h - 9) / 3 + 4;
+    const gl = ctx.createLinearGradient(-lw, 0, lw, 0);
+    gl.addColorStop(0, shadeFace(darkL[0], darkL[1], darkL[2], 0.75, haze));
+    gl.addColorStop(0.5, shadeFace(lightL[0], lightL[1], lightL[2], 1.0, haze));
+    gl.addColorStop(1, shadeFace(darkL[0], darkL[1], darkL[2], 0.6, haze));
+    ctx.fillStyle = gl;
     ctx.beginPath();
     ctx.moveTo(0, ly - lh);
     ctx.lineTo(-lw, ly);
@@ -344,90 +276,38 @@ function drawTree(ctx, obj) {
     ctx.closePath();
     ctx.fill();
   }
+  var h = 25 + (obj.variant || 0) * 8;
 }
 
-function drawBuilding(ctx, obj) {
+function drawBuilding(ctx, obj, haze) {
   const variant = (typeof obj.variant === 'number' && isFinite(obj.variant)) ? obj.variant : 0;
-  const h = 30 + variant * 15;
-  const w = 20 + variant * 8;
-  const wall = ctx.createLinearGradient(-w / 2, 0, w / 2, 0);
-  wall.addColorStop(0, '#e8d9c0');
-  wall.addColorStop(1, '#b8a389');
-  ctx.fillStyle = wall;
+  const h = 32 + variant * 16;
+  const w = 24 + variant * 9;
+  const gl = ctx.createLinearGradient(-w / 2, 0, w / 2, 0);
+  gl.addColorStop(0, shadeFace([232, 218, 192], 0.8, haze));
+  gl.addColorStop(1, shadeFace([168, 148, 120], 1.0, haze));
+  ctx.fillStyle = gl;
   ctx.fillRect(-w / 2, -h, w, h);
-  ctx.fillStyle = '#8a5a3c';
+  ctx.fillStyle = shadeFace([140, 92, 60], 0.9, haze);
   ctx.beginPath();
-  ctx.moveTo(-w / 2 - 2, -h);
-  ctx.lineTo(w / 2 + 2, -h);
-  ctx.lineTo(w / 2 - 2, -h - 7);
-  ctx.lineTo(-w / 2 + 2, -h - 7);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = 'rgba(70,50,30,0.55)';
-  for (let wy = -h + 7; wy < -8; wy += 11) {
+  ctx.moveTo(-w / 2 - 2, -h); ctx.lineTo(w / 2 + 2, -h);
+  ctx.lineTo(w / 2 - 2, -h - 8); ctx.lineTo(-w / 2 + 2, -h - 8);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = shadeFace([70, 90, 110], 0.9, haze);
+  for (let wy = -h + 8; wy < -9; wy += 11) {
     ctx.fillRect(-w / 2 + 6, wy, 5, 4);
     ctx.fillRect(w / 2 - 11, wy, 5, 4);
   }
 }
 
-function drawClouds(ctx, width, height, time, altitude) {
-  const cloudCount = 18;
-  const horizonY = height * HORIZON_RATIO;
-
-  for (let i = 0; i < cloudCount; i++) {
-    const hash = hash32(i * 73856093 + 19349663 + 83492791);
-    const baseX = (hash / 4294967296) * width * 1.5 - width * 0.25;
-    const baseY = horizonY * 0.15 + (hash32(i * 19349663 + 83492791 + 73856093) / 4294967296) * horizonY * 0.5;
-    const depth = 0.2 + (hash32(i * 83492791 + 73856093 + 19349663) / 4294967296) * 0.8;
-    const size = 40 + (hash / 4294967296) * 80;
-    const speed = 0.005 + depth * 0.02;
-
-    const drift = (time * speed * width) % (width + 400);
-    const x = (baseX + drift) % (width + 400) - 200;
-    const y = baseY - altitude * 0.05;
-
-    if (x < -size * 2 || x > width + size * 2) continue;
-
-    const shadowAlpha = 0.08 * (1 - depth * 0.5);
-    ctx.fillStyle = `rgba(20, 30, 40, ${shadowAlpha})`;
-    drawCloudBlob(ctx, x + 3, y + 3, size * (0.7 + depth * 0.5));
-
-    const cloudAlpha = 0.25 * (1 - depth * 0.3) * (1 - altitude / 800);
-    ctx.fillStyle = `rgba(240, 248, 250, ${cloudAlpha})`;
-    drawCloudBlob(ctx, x, y, size * (0.7 + depth * 0.5));
-
-    const highlightAlpha = 0.12 * (1 - depth * 0.4) * (1 - altitude / 800);
-    ctx.fillStyle = `rgba(255, 255, 255, ${highlightAlpha})`;
-    drawCloudBlob(ctx, x - size * 0.1, y - size * 0.15, size * 0.5);
-  }
-}
-
-function drawCloudBlob(ctx, x, y, size) {
-  const blobs = [
-    { dx: 0, dy: 0, rx: 1, ry: 0.5 },
-    { dx: -0.5, dy: 0.2, rx: 0.7, ry: 0.4 },
-    { dx: 0.5, dy: 0.1, rx: 0.8, ry: 0.45 },
-    { dx: 0, dy: -0.4, rx: 0.6, ry: 0.35 },
-    { dx: -0.7, dy: -0.1, rx: 0.5, ry: 0.3 },
-    { dx: 0.7, dy: -0.1, rx: 0.5, ry: 0.3 },
-  ];
-
-  ctx.beginPath();
-  for (const b of blobs) {
-    ctx.ellipse(x + b.dx * size, y + b.dy * size, b.rx * size, b.ry * size, 0, 0, Math.PI * 2);
-  }
-  ctx.fill();
-}
-
-function drawRings(ctx, state, width, height) {
+function drawRings(ctx, state, project, width, height) {
   for (const ring of state.rings || []) {
     if (ring.hit || ring.z < state.plane.z - 70 || ring.z > state.plane.z + 3000) continue;
-    const proj = project(state.plane.x, state.plane.y, state.plane.z, ring.x, ring.y, ring.z, width, height);
+    const proj = project(ring.x, ring.y * HEIGHT_SCALE * 0.35 + 30, ring.z);
     if (!proj.visible) continue;
-
-    const radius = ring.radius * proj.scale * 0.5;
-
-    const lw = Math.max(2, 5 * proj.scale);
+    const radius = ring.radius * proj.s * 0.55;
+    if (radius < 2) continue;
+    const lw = Math.max(2, 5 * proj.s);
     const rg = ctx.createLinearGradient(proj.x - radius, proj.y - radius, proj.x + radius, proj.y + radius);
     rg.addColorStop(0, '#fff3b0');
     rg.addColorStop(0.5, '#ffb843');
@@ -436,155 +316,165 @@ function drawRings(ctx, state, width, height) {
     ctx.lineWidth = lw;
     ctx.shadowColor = 'rgba(255,170,60,0.75)';
     ctx.shadowBlur = 10;
-
     ctx.beginPath();
     ctx.ellipse(proj.x, proj.y, radius, radius * 0.52, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.shadowBlur = 0;
-    // inner shimmer ring
-    ctx.strokeStyle = `rgba(255,238,170,${0.25 + 0.2 * Math.sin((state.time || 0) * 3 + ring.z)})`;
-    ctx.lineWidth = Math.max(1, lw * 0.4);
-    ctx.beginPath();
-    ctx.ellipse(proj.x, proj.y, radius * 0.86, radius * 0.44, 0, 0, Math.PI * 2);
-    ctx.stroke();
-
     ctx.fillStyle = '#fff1a9';
-    ctx.font = `${Math.max(9, 14 * proj.scale)}px monospace`;
+    ctx.font = `${Math.max(9, 14 * proj.s)}px monospace`;
     ctx.textAlign = 'center';
-    ctx.fillText('GATE', proj.x, proj.y - radius - 6);
+    ctx.fillText('GATE', proj.x, proj.y - radius - 8);
   }
 }
 
-function drawSmoke(ctx, state, width, height) {
+function drawSmoke(ctx, state, project, width, height) {
   for (const puff of state.smoke || []) {
-    const proj = project(state.plane.x, state.plane.y, state.plane.z, puff.x, puff.y, puff.z, width, height);
+    const proj = project(puff.x, puff.y * HEIGHT_SCALE * 0.35 + 20, puff.z);
     if (!proj.visible) continue;
-
     const life = puff.life || 0;
-    const baseAlpha = Math.max(0, Math.min(0.4, life * 0.4));
-    const size = (6 + (1 - life) * 18) * proj.scale;
-
-    const gradient = ctx.createRadialGradient(proj.x, proj.y, 0, proj.x, proj.y, size);
-    gradient.addColorStop(0, `rgba(210, 220, 225, ${baseAlpha})`);
-    gradient.addColorStop(0.5, `rgba(180, 200, 210, ${baseAlpha * 0.5})`);
-    gradient.addColorStop(1, `rgba(150, 180, 195, 0)`);
-    ctx.fillStyle = gradient;
+    const alpha = Math.max(0, Math.min(0.4, life * 0.35));
+    ctx.fillStyle = `rgba(226,226,226,${alpha})`;
     ctx.beginPath();
-    ctx.arc(proj.x, proj.y, size, 0, Math.PI * 2);
+    ctx.arc(proj.x, proj.y, Math.max(2, 7 * proj.s), 0, Math.PI * 2);
     ctx.fill();
-
-    if (life > 0.5) {
-      ctx.fillStyle = `rgba(230, 240, 245, ${baseAlpha * 0.25})`;
-      ctx.beginPath();
-      ctx.arc(proj.x + size * 0.12, proj.y - size * 0.08, size * 0.35, 0, Math.PI * 2);
-      ctx.fill();
-    }
   }
+}
+
+function drawClouds(ctx, width, height, time, altitude) {
+  const cloudVisibility = 1 - (altitude / 400) * 0.4;
+  const horizon = height * HORIZON_RATIO;
+  for (let i = 0; i < 14; i++) {
+    const hsh = hash32(i * 91138233 + 42);
+    const drift = time * (6 + (hsh % 7));
+    const sx = ((hsh % 997) / 997 * width * 1.4 - drift) % (width * 1.4);
+    const sy = horizon - height * (0.08 + ((hsh >> 4) % 100) / 100 * 0.3);
+    const size = 14 + ((hsh >> 8) % 30);
+    drawCloudBlob(ctx, ((sx % (width * 1.4)) + width * 1.4) % (width * 1.4) - width * 0.2, sy, size * cloudVisibility);
+  }
+}
+
+function drawCloudBlob(ctx, x, y, size) {
+  if (size <= 2) return;
+  const gl = ctx.createRadialGradient(x, y - size * 0.2, size * 0.2, x, y, size);
+  gl.addColorStop(0, 'rgba(255,238,220,0.92)');
+  gl.addColorStop(1, 'rgba(255,210,190,0)');
+  ctx.fillStyle = gl;
+  ctx.beginPath();
+  for (const [dx, dy, r] of [[-0.7, 0, 0.55], [0, -0.25, 0.7], [0.7, 0.05, 0.5], [0.2, 0.2, 0.45]]) {
+    ctx.ellipse(x + dx * size, y + dy * size, r * size, r * size * 0.7, 0, 0, Math.PI * 2);
+  }
+  ctx.fill();
 }
 
 function drawJet(ctx, state, width, height) {
   const plane = state.plane || {};
   const centerX = width / 2;
-  const centerY = height * 0.74 + (plane.touchdown || 0) * 10;
+  const centerY = height * 0.76 + (plane.touchdown || 0) * 10;
   const roll = plane.roll || 0;
   const throttle = plane.throttle || 0;
   const time = state.time || 0;
-  const S = 1.7;
+  const S = 1.9;
 
   if (typeof drawJet.currentRoll === 'undefined') drawJet.currentRoll = 0;
-  drawJet.currentRoll += (roll * 0.55 - drawJet.currentRoll) * 0.15;
+  drawJet.currentRoll += (roll * 0.6 - drawJet.currentRoll) * 0.15;
 
   ctx.save();
   ctx.translate(centerX, centerY);
   ctx.rotate(drawJet.currentRoll);
   ctx.scale(S, S);
 
+  // drop shadow
+  ctx.globalAlpha = 0.18;
+  ctx.fillStyle = '#1a1208';
+  ctx.beginPath();
+  ctx.ellipse(0, 40, 70, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
   // exhaust flame
-  const fl = 14 + throttle * 30 + Math.sin(time * 30) * 4;
-  const fg = ctx.createLinearGradient(0, 26, 0, 26 + fl);
-  fg.addColorStop(0, 'rgba(190,235,255,0.95)');
-  fg.addColorStop(0.25, `rgba(120,190,255,${0.55 + throttle * 0.3})`);
-  fg.addColorStop(1, 'rgba(90,120,255,0)');
+  const fl = 16 + throttle * 34 + Math.sin(time * 30) * 4;
+  const fg = ctx.createLinearGradient(0, 24, 0, 24 + fl);
+  fg.addColorStop(0, 'rgba(210,240,255,0.95)');
+  fg.addColorStop(0.3, `rgba(120,190,255,${0.55 + throttle * 0.3})`);
+  fg.addColorStop(1, 'rgba(80,110,255,0)');
   ctx.fillStyle = fg;
   ctx.beginPath();
-  ctx.moveTo(-7, 26); ctx.lineTo(7, 26); ctx.lineTo(0, 26 + fl);
+  ctx.moveTo(-8, 24); ctx.lineTo(8, 24); ctx.lineTo(0, 24 + fl);
   ctx.closePath(); ctx.fill();
 
-  // wings (behind fuselage) with top-lit gradient
-  const wl = ctx.createLinearGradient(-58, 2, -50, 18);
-  wl.addColorStop(0, '#54718f'); wl.addColorStop(0.5, '#3a5270'); wl.addColorStop(1, '#243650');
+  // wings with light gradient
+  const wl = ctx.createLinearGradient(-62, 2, -50, 20);
+  wl.addColorStop(0, '#e8eef4'); wl.addColorStop(0.55, '#b9c6d4'); wl.addColorStop(1, '#8ea2b4');
   ctx.fillStyle = wl;
+  ctx.strokeStyle = 'rgba(40,58,80,0.7)';
+  ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.moveTo(-58, 8); ctx.lineTo(-6, 2); ctx.lineTo(-4, 12); ctx.lineTo(-50, 18);
-  ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = 'rgba(10,20,34,0.8)'; ctx.lineWidth = 1.2; ctx.stroke();
-  const wr = ctx.createLinearGradient(58, 2, 50, 18);
-  wr.addColorStop(0, '#31435a'); wr.addColorStop(0.6, '#2a3c56'); wr.addColorStop(1, '#1d2c44');
+  ctx.moveTo(-62, 9); ctx.lineTo(-6, 2); ctx.lineTo(-4, 13); ctx.lineTo(-52, 19);
+  ctx.closePath(); ctx.fill(); ctx.stroke();
+  const wr = ctx.createLinearGradient(62, 2, 50, 20);
+  wr.addColorStop(0, '#9db0c2'); wr.addColorStop(0.5, '#7c92a8'); wr.addColorStop(1, '#5c7288');
   ctx.fillStyle = wr;
   ctx.beginPath();
-  ctx.moveTo(58, 8); ctx.lineTo(6, 2); ctx.lineTo(4, 12); ctx.lineTo(50, 18);
+  ctx.moveTo(62, 9); ctx.lineTo(6, 2); ctx.lineTo(4, 13); ctx.lineTo(52, 19);
   ctx.closePath(); ctx.fill(); ctx.stroke();
-  // wingtip lights
   ctx.fillStyle = '#ff5d5d';
-  ctx.beginPath(); ctx.arc(-57, 9, 2.4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(-61, 10, 2.6, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = '#65ff8f';
-  ctx.beginPath(); ctx.arc(57, 9, 2.4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(61, 10, 2.6, 0, Math.PI * 2); ctx.fill();
 
-  // tail fins
-  ctx.fillStyle = '#28374a';
-  ctx.beginPath(); ctx.moveTo(-4, -18); ctx.lineTo(-16, 2); ctx.lineTo(-2, 6); ctx.closePath(); ctx.fill();
-  ctx.beginPath(); ctx.moveTo(4, -18); ctx.lineTo(16, 2); ctx.lineTo(2, 6); ctx.closePath(); ctx.fill();
+  // tail
+  ctx.fillStyle = '#dce6ee';
+  ctx.strokeStyle = 'rgba(40,58,80,0.7)';
+  ctx.beginPath(); ctx.moveTo(-4, -20); ctx.lineTo(-18, 2); ctx.lineTo(-2, 6); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(4, -20); ctx.lineTo(18, 2); ctx.lineTo(2, 6); ctx.closePath(); ctx.fill(); ctx.stroke();
 
-  // fuselage
-  const body = ctx.createLinearGradient(-14, -10, 14, 10);
-  body.addColorStop(0, '#9fb4c6');
-  body.addColorStop(0.22, '#e6eef6');
-  body.addColorStop(0.5, '#ffffff');
-  body.addColorStop(0.78, '#c6d5e2');
-  body.addColorStop(1, '#8ba0b4');
-  const bodyStroke = 'rgba(40,58,80,0.85)';
+  // fuselage with 3-tone shading
+  const body = ctx.createLinearGradient(-15, -8, 15, 12);
+  body.addColorStop(0, '#8ba0b4');
+  body.addColorStop(0.2, '#e6eef6');
+  body.addColorStop(0.45, '#ffffff');
+  body.addColorStop(0.75, '#c6d5e2');
+  body.addColorStop(1, '#7e94a8');
   ctx.fillStyle = body;
+  ctx.strokeStyle = 'rgba(40,58,80,0.85)';
   ctx.beginPath();
-  ctx.moveTo(0, -34);
-  ctx.bezierCurveTo(11, -22, 13, 4, 8, 24);
-  ctx.lineTo(-8, 24);
-  ctx.bezierCurveTo(-13, 4, -11, -22, 0, -34);
+  ctx.moveTo(0, -38);
+  ctx.bezierCurveTo(12, -24, 14, 4, 9, 24);
+  ctx.lineTo(-9, 24);
+  ctx.bezierCurveTo(-14, 4, -12, -24, 0, -38);
   ctx.closePath(); ctx.fill(); ctx.stroke();
 
   // canopy
-  const cp = ctx.createLinearGradient(0, -26, 0, -6);
-  cp.addColorStop(0, 'rgba(140,220,235,0.95)');
-  cp.addColorStop(1, 'rgba(70,140,170,0.9)');
+  const cp = ctx.createLinearGradient(0, -30, 0, -6);
+  cp.addColorStop(0, 'rgba(150,225,240,0.96)');
+  cp.addColorStop(1, 'rgba(66,138,170,0.92)');
   ctx.fillStyle = cp;
   ctx.beginPath();
-  ctx.ellipse(0, -14, 5.5, 11, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, -18, 4.6, 10, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fillStyle = 'rgba(255,255,255,0.6)';
   ctx.beginPath();
-  ctx.ellipse(-1.6, -19, 1.6, 3.6, -0.3, 0, Math.PI * 2);
+  ctx.ellipse(-1.5, -22, 1.4, 3.2, -0.3, 0, Math.PI * 2);
   ctx.fill();
 
-  // engine glow
   ctx.fillStyle = `rgba(255,214,120,${0.35 + throttle * 0.4})`;
-  ctx.beginPath(); ctx.ellipse(0, 26, 7, 3.5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, 24, 8, 4, 0, 0, Math.PI * 2); ctx.fill();
 
   ctx.restore();
 }
 
 function drawExplosion(ctx, state, width, height) {
   const explosion = state.explosion || {};
+  const plane = state.plane || {};
   const progress = clamp((explosion.age || 0) / (explosion.duration || 2), 0, 1);
-  const radius = 45 + (1 - progress) * 150;
-  const centerX = width / 2;
-  const centerY = height * 0.72;
-  const gradient = ctx.createRadialGradient(centerX, centerY, 5, centerX, centerY, radius);
-  gradient.addColorStop(0, 'rgba(255, 245, 170, .95)');
-  gradient.addColorStop(0.35, 'rgba(255, 142, 48, .8)');
-  gradient.addColorStop(1, 'rgba(255, 52, 35, 0)');
-  ctx.fillStyle = gradient;
-  ctx.beginPath();
-  ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
-  ctx.fill();
+  const cx = width / 2, cy = height * 0.76;
+  const radius = 30 + progress * 120;
+  const gl = ctx.createRadialGradient(cx, cy, 4, cx, cy, radius);
+  gl.addColorStop(0, `rgba(255,240,180,${0.9 * (1 - progress)})`);
+  gl.addColorStop(0.4, `rgba(255,140,50,${0.7 * (1 - progress)})`);
+  gl.addColorStop(1, 'rgba(120,40,20,0)');
+  ctx.fillStyle = gl;
+  ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2); ctx.fill();
 }
 
 function drawMenu(ctx, state, width, height) {
